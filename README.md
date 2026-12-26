@@ -16,8 +16,9 @@ It ships as two front ends over the same engine:
 > **Stage: v0.1 prototype (unreviewed).** Encryption, decryption and
 > authentication work end-to-end for experiments. New messages use the
 > seed-driven v0.1 key recipe; legacy v0 ciphertext still decrypts. The cipher
-> is custom, the KDF is fast rather than password-hardened, and the default
-> seed is short. **Do not use it to protect real secrets.**
+> is custom, the KDF is fast rather than password-hardened, and shorter seeds
+> are still accepted for compatibility. **Random generates a full 32-character
+> seed.** **Do not use it to protect real secrets.**
 
 ## Why
 
@@ -49,7 +50,7 @@ If GTK3 development files are not installed, `make` still builds the CLI and
 ```
 
 - **Seed card:** type or paste 8–32 characters from the 84-character seed
-  alphabet, or press **Random** for a fresh 8-character seed. The seed is
+  alphabet, or press **Random** for a fresh 32-character seed. The seed is
   hidden by default; **Show** reveals it and **Copy** copies it. The seed is
   kept in process memory and is never placed in argv, logs or status files.
 - **Encrypt tab:** enter plaintext, press **Encrypt** (or `Ctrl+Enter`), then
@@ -62,7 +63,7 @@ If GTK3 development files are not installed, `make` still builds the CLI and
   shows a hex view and the copy button becomes **Copy hex**. The CLI can
   encrypt arbitrary binary input; the GUI decrypts and displays it.
 - **Prototype warning:** the GUI repeats that this is a custom v0.1 cipher with
-  a fast KDF and short default seed and must not be used for real secrets.
+  a fast KDF and unaudited design and must not be used for real secrets.
 
 The GUI calls the project's in-memory message API directly; it does **not**
 shell out to the CLI. GUI and CLI share the same wire format, so messages

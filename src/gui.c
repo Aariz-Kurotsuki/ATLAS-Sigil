@@ -8,7 +8,7 @@
 #include "message.h"
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.3.0"
+#define SIGIL_VERSION "0.3.1"
 #endif
 
 #if GLIB_CHECK_VERSION(2, 74, 0)
@@ -229,16 +229,20 @@ static void on_random_seed(GtkButton *btn, gpointer data) {
     (void)btn;
     SigilUi *ui = (SigilUi *)data;
     uint8_t seed[SIGIL_SEED_MAX];
-    if (sigil_random_seed(seed, 8) != 0) {
+    if (sigil_random_seed(seed, SIGIL_SEED_GENERATED) != 0) {
         set_status(ui, "Could not read the OS random source.", -1);
         return;
     }
-    char s[9];
-    memcpy(s, seed, 8);
-    s[8] = '\0';
+    char s[SIGIL_SEED_GENERATED + 1];
+    memcpy(s, seed, SIGIL_SEED_GENERATED);
+    s[SIGIL_SEED_GENERATED] = '\0';
     sigil_wipe(seed, sizeof seed);
     gtk_entry_set_text(GTK_ENTRY(ui->seed_entry), s);
-    set_status(ui, "Fresh 8-character seed generated. Save it: without it the message cannot be decrypted.", 0);
+    char msg[160];
+    snprintf(msg, sizeof msg,
+             "Fresh %u-character seed generated. Save it: without it the message cannot be decrypted.",
+             (unsigned)SIGIL_SEED_GENERATED);
+    set_status(ui, msg, 0);
 }
 
 static void on_copy_enc(GtkButton *btn, gpointer data) {
@@ -612,7 +616,7 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_box_pack_start(GTK_BOX(root), ui->status, FALSE, FALSE, 0);
 
     GtkWidget *warn = gtk_label_new(
-        "Prototype only: custom cipher, fast KDF, short default seed. Do not protect real secrets.");
+        "Prototype only: custom cipher, fast KDF, unaudited. Do not protect real secrets.");
     gtk_label_set_xalign(GTK_LABEL(warn), 0.0f);
     gtk_style_context_add_class(gtk_widget_get_style_context(warn), "warn");
     gtk_box_pack_start(GTK_BOX(root), warn, FALSE, FALSE, 0);

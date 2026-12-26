@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.3.0"
+#define SIGIL_VERSION "0.3.1"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"

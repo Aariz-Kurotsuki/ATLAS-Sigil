@@ -6,6 +6,8 @@
 
 #define SIGIL_SEED_MIN 8u
 #define SIGIL_SEED_MAX 32u
+/* Length used by the GUI's Random action: the full accepted seed length. */
+#define SIGIL_SEED_GENERATED SIGIL_SEED_MAX
 #define SIGIL_KEY_SIZE 32u
 #define SIGIL_NONCE_SIZE 16u
 #define SIGIL_TAG_SIZE 16u

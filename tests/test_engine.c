@@ -275,10 +275,19 @@ int main(void) {
 
     /* Random seed generation: length, charset, and non-constant output. */
     uint8_t rseed[32], rseed2[32];
+    check(SIGIL_SEED_GENERATED == 32u, "generated seed length is 32");
     check(sigil_random_seed(rseed, 8) == 0, "random seed 8");
     check(sigil_seed_valid(rseed, 8) == 1, "random seed is valid");
     check(sigil_random_seed(rseed2, 8) == 0, "random seed 8 again");
     check(memcmp(rseed, rseed2, 8) != 0, "random seeds differ");
+    check(sigil_random_seed(rseed, SIGIL_SEED_GENERATED) == 0,
+          "random generated-length seed");
+    check(sigil_seed_valid(rseed, SIGIL_SEED_GENERATED) == 1,
+          "random generated-length seed is valid");
+    check(sigil_random_seed(rseed2, SIGIL_SEED_GENERATED) == 0,
+          "random generated-length seed again");
+    check(memcmp(rseed, rseed2, SIGIL_SEED_GENERATED) != 0,
+          "generated-length random seeds differ");
     check(sigil_random_seed(rseed, 7) != 0, "random seed too short rejected");
     check(sigil_random_seed(rseed, 33) != 0, "random seed too long rejected");
 

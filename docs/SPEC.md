@@ -36,11 +36,13 @@ ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}
 Rules:
 
 - The seed is case-sensitive and may use any mix of the four classes.
-- **Prototype seed size (kept low for now):** generated seeds are **8
-  characters** (~51 bits); accepted length is **8–32 characters**. This is a
+- **Seed length:** generated seeds are **32 characters** (~205 bits);
+  accepted length remains **8–32 characters** for compatibility. This is a
   prototype setting, not a final security claim.
-- A low seed is easy to brute-force. It is for learning and testing only and
-  must never protect real secrets; a final version will need a longer seed.
+- Seeds shorter than 32 characters have less entropy: an 8-character seed is
+  only about 51 bits and is easy to brute-force. Short manually entered seeds
+  are for learning and testing only and must never protect real secrets; a
+  final version will need a slow KDF and a longer minimum.
 - Random seed generation selects uniformly over all 84 characters (rejection
   sampling to avoid modulo bias).
 - The seed is secret: never printed in errors, logs, argv or status files.
@@ -276,7 +278,7 @@ other invalid character or pair.
   the Sigil engine through `src/message.c`; it never shells out to the CLI.
 - The seed card accepts 8–32 characters from the 84-character seed alphabet
   and hides the entry by default. **Show** toggles visibility, **Random**
-  generates 8 uniformly random seed characters from the OS random source, and
+  generates 32 uniformly random seed characters from the OS random source, and
   **Copy** copies the seed. The seed stays in process memory and is never
   passed in argv or written to logs or status files.
 - **Encrypt** takes plaintext text, encrypts with a fresh random nonce and
@@ -298,7 +300,8 @@ other invalid character or pair.
 
 ### 5.7 Prototype limits
 
-- The KDF is fast and the seed is short; brute-force resistance is weak.
+- The KDF is fast; seeds shorter than 32 characters have less entropy, with 8
+  characters providing only about 51 bits. Random generates 32 characters.
 - v0.1 changes key derivation only. The keystream construction is unchanged
   from v0; the known-plaintext limitation identified in v0 is not claimed to be
   fixed by v0.1.

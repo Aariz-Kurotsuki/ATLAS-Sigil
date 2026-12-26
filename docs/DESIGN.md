@@ -67,8 +67,8 @@ principles; claims of security require evidence and review, never confidence.
   engine, with seed generation, encrypt/decrypt tabs, clipboard actions,
   binary-plaintext hex display, desktop launcher and icon.
 - **M6 Review and integration (current):** adversarial review, fuzzing,
-  side-channel and format review, longer seeds / slow KDF, optional ATEX/Lyra
-  hook.
+  side-channel and format review, slow KDF, longer minimum seed length,
+  optional ATEX/Lyra hook.
 
 ## Non-goals for now
 
