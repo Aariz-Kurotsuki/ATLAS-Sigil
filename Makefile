@@ -56,11 +56,24 @@ tests/test_engine: tests/test_engine.c $(ENGINE_SRC) $(ENGINE_HDR)
 tests/test_message: tests/test_message.c $(MESSAGE_SRC) $(ENGINE_SRC) $(MESSAGE_HDR) $(ENGINE_HDR)
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_message.c $(MESSAGE_SRC) $(ENGINE_SRC) $(LDFLAGS)
 
-test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message
+tests/test_sha2: tests/test_sha2.c src/sha2.c src/sha2.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_sha2.c src/sha2.c $(LDFLAGS)
+
+tests/test_keccak: tests/test_keccak.c src/keccak.c src/keccak.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_keccak.c src/keccak.c $(LDFLAGS)
+
+tests/test_chacha: tests/test_chacha.c src/chacha.c src/chacha.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_chacha.c src/chacha.c $(LDFLAGS)
+
+test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message \
+      tests/test_sha2 tests/test_keccak tests/test_chacha
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
 	./tests/test_message
+	./tests/test_sha2
+	./tests/test_keccak
+	./tests/test_chacha
 	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
 	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \
@@ -68,7 +81,8 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 
 clean:
 	rm -f atlas-sigil atlas-sigil-gui tests/test_core tests/test_codec \
-	      tests/test_engine tests/test_message *.o
+	      tests/test_engine tests/test_message tests/test_sha2 \
+	      tests/test_keccak tests/test_chacha *.o
 
 install: atlas-sigil $(INSTALL_GUI_DEPS)
 	install -d "$(DESTDIR)$(BINDIR)"
