@@ -1,0 +1,307 @@
+#!/bin/sh
+set -eu
+LC_ALL=C
+export LC_ALL
+
+BIN="${1:-./atlas-sigil}"
+TMP="${TMPDIR:-/tmp}/atlas-sigil-v2-cli.$$"
+mkdir -p "$TMP"
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+PASS="$TMP/pass"
+printf 'correct-horse-battery-staple-2026\n' > "$PASS"
+WRONG="$TMP/wrong-pass"
+printf 'incorrect-horse-battery-staple-2026\n' > "$WRONG"
+SHORT="$TMP/short-pass"
+printf 'too-short\n' > "$SHORT"
+
+: > "$TMP/empty"
+printf 'hello v2 constellation' > "$TMP/msg"
+printf 'different message' > "$TMP/other"
+
+# ---- header helpers ----
+hdr6() { od -An -tx1 -N6 "$1" | tr -d ' \n'; }
+fsize() { wc -c < "$1" | tr -d ' '; }
+flip_byte() {
+    b="$(od -An -tu1 -j "$2" -N1 "$1" | tr -d ' ')"
+    oct="$(printf '%03o' $((b ^ 1)))"
+    printf "\\$oct" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# ---- keygen ----
+"$BIN" keygen --out "$TMP/alice.key" --pub "$TMP/alice.pub" >/dev/null ||
+    fail "keygen alice"
+"$BIN" keygen --out "$TMP/bob.key" --pub "$TMP/bob.pub" >/dev/null ||
+    fail "keygen bob"
+"$BIN" keygen --out "$TMP/signer.key" --pub "$TMP/signer.pub" >/dev/null ||
+    fail "keygen signer"
+[ "$(fsize "$TMP/alice.key")" = 2469 ] || fail "private key size"
+[ "$(fsize "$TMP/alice.pub")" = 1253 ] || fail "public key size"
+[ "$(stat -c %a "$TMP/alice.key")" = 600 ] || fail "private key mode is not 0600"
+[ ! -e "$TMP/same" ] || fail "unexpected file"
+if "$BIN" keygen --out "$TMP/same" --pub "$TMP/same" >/dev/null 2>&1; then
+    fail "keygen accepted identical --out/--pub"
+fi
+[ ! -e "$TMP/same" ] || fail "keygen left output after identical paths"
+if "$BIN" keygen --out - --pub "$TMP/x.pub" >/dev/null 2>&1; then
+    fail "keygen wrote private key to stdout"
+fi
+[ ! -e "$TMP/x.pub" ] || fail "keygen left public key after rejected stdout"
+if "$BIN" keygen --out "$TMP/x.key" --pub "$TMP/x.pub" extra >/dev/null 2>&1; then
+    fail "keygen accepted unknown option"
+fi
+
+# ---- seed mode: empty, small, exact chunk, multi-chunk ----
+for f in empty msg; do
+    "$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \
+        --in "$TMP/$f" --out "$TMP/$f.seed.ct" || fail "seed seal $f"
+    [ "$(hdr6 "$TMP/$f.seed.ct")" = "415302010100" ] ||
+        fail "seed header $f: $(hdr6 "$TMP/$f.seed.ct")"
+    "$BIN" open --seed-file "$PASS" --in "$TMP/$f.seed.ct" --out "$TMP/$f.seed.pt" ||
+        fail "seed open $f"
+    cmp -s "$TMP/$f" "$TMP/$f.seed.pt" || fail "seed roundtrip $f"
+done
+# Framing: 46-byte header + one empty final record = 46 + 4 + 16.
+[ "$(fsize "$TMP/empty.seed.ct")" = 66 ] || fail "empty seed envelope size"
+# Exact 1 MiB plaintext gets an extra empty final record:
+# 46 + (4 + 1048576 + 16) + (4 + 0 + 16) = 1048662.
+dd if=/dev/zero of="$TMP/one" bs=1024 count=1024 2>/dev/null
+"$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \
+    --in "$TMP/one" --out "$TMP/one.seed.ct" || fail "seed seal 1MiB"
+[ "$(fsize "$TMP/one.seed.ct")" = 1048662 ] || fail "exact 1MiB envelope size: $(fsize "$TMP/one.seed.ct")"
+"$BIN" open --seed-file "$PASS" --in "$TMP/one.seed.ct" --out "$TMP/one.seed.pt" ||
+    fail "seed open 1MiB"
+cmp -s "$TMP/one" "$TMP/one.seed.pt" || fail "seed roundtrip 1MiB"
+
+# 2 MiB + marker = three records.
+dd if=/dev/zero of="$TMP/big" bs=1048576 count=2 2>/dev/null
+printf 'tail-marker' >> "$TMP/big"
+"$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \
+    --in "$TMP/big" --out "$TMP/big.seed.ct" || fail "seed seal big"
+[ "$(fsize "$TMP/big.seed.ct")" = 2097269 ] ||
+    fail "2MiB+11 envelope size: $(fsize "$TMP/big.seed.ct")"
+"$BIN" open --seed-file "$PASS" --in "$TMP/big.seed.ct" --out "$TMP/big.seed.pt" ||
+    fail "seed open big"
+cmp -s "$TMP/big" "$TMP/big.seed.pt" || fail "seed roundtrip big"
+
+# stdin -> stdout seed roundtrip.
+"$BIN" open --seed-file "$PASS" < "$TMP/msg.seed.ct" > "$TMP/msg.stdio.pt" ||
+    fail "seed open stdin/stdout"
+cmp -s "$TMP/msg" "$TMP/msg.stdio.pt" || fail "stdin/stdout seed roundtrip"
+
+# ---- seed mode failures ----
+if "$BIN" open --seed-file "$WRONG" --in "$TMP/msg.seed.ct" --out "$TMP/wrong.pt" 2>/dev/null; then
+    fail "wrong passphrase accepted"
+fi
+[ ! -e "$TMP/wrong.pt" ] || fail "wrong passphrase left output file"
+
+printf 'keep-existing' > "$TMP/keep"
+if "$BIN" open --seed-file "$WRONG" --in "$TMP/msg.seed.ct" --out "$TMP/keep" 2>/dev/null; then
+    fail "wrong passphrase accepted over existing output"
+fi
+[ "$(cat "$TMP/keep")" = "keep-existing" ] || fail "existing output was not preserved"
+
+if "$BIN" open --seed-file "$WRONG" --in "$TMP/msg.seed.ct" --out - >"$TMP/fail.stdout" 2>/dev/null; then
+    fail "wrong passphrase accepted on stdout"
+fi
+[ ! -s "$TMP/fail.stdout" ] || fail "failed open wrote plaintext to stdout"
+
+if "$BIN" seal --seed-file "$SHORT" --argon2-mem 8192 --argon2-time 1 \
+        --in "$TMP/msg" --out "$TMP/short.ct" 2>/dev/null; then
+    fail "short passphrase accepted"
+fi
+[ ! -e "$TMP/short.ct" ] || fail "short passphrase left output"
+
+if "$BIN" seal --seed-file "$PASS" --sign-key "$TMP/alice.key" \
+        --argon2-mem 8192 --argon2-time 1 --in "$TMP/msg" --out "$TMP/x.ct" 2>/dev/null; then
+    fail "seed mode accepted --sign-key"
+fi
+if "$BIN" seal --seed-file "$PASS" --argon2-mem 512 --argon2-time 1 \
+        --in "$TMP/msg" --out "$TMP/x.ct" 2>/dev/null; then
+    fail "out-of-range Argon2 memory accepted"
+fi
+[ ! -e "$TMP/x.ct" ] || fail "rejected seal left output"
+
+cp "$TMP/msg.seed.ct" "$TMP/tamper.ct"
+n="$(fsize "$TMP/tamper.ct")"
+flip_byte "$TMP/tamper.ct" $((n - 1))
+if "$BIN" open --seed-file "$PASS" --in "$TMP/tamper.ct" --out "$TMP/tamper.pt" 2>/dev/null; then
+    fail "tampered tag accepted"
+fi
+[ ! -e "$TMP/tamper.pt" ] || fail "tampered tag left output"
+
+head -c $((n - 1)) "$TMP/msg.seed.ct" > "$TMP/trunc.ct"
+if "$BIN" open --seed-file "$PASS" --in "$TMP/trunc.ct" --out "$TMP/trunc.pt" 2>/dev/null; then
+    fail "truncated envelope accepted"
+fi
+[ ! -e "$TMP/trunc.pt" ] || fail "truncated envelope left output"
+
+# ---- recipient mode, unsigned ----
+"$BIN" seal --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/msg.rec.ct" ||
+    fail "recipient seal"
+[ "$(hdr6 "$TMP/msg.rec.ct")" = "415302010200" ] ||
+    fail "recipient header: $(hdr6 "$TMP/msg.rec.ct")"
+[ "$(fsize "$TMP/msg.rec.ct")" = 1176 ] ||
+    fail "unsigned recipient envelope size: $(fsize "$TMP/msg.rec.ct")"
+"$BIN" open --key "$TMP/alice.key" --in "$TMP/msg.rec.ct" --out "$TMP/msg.rec.pt" ||
+    fail "recipient open"
+cmp -s "$TMP/msg" "$TMP/msg.rec.pt" || fail "recipient roundtrip"
+
+if "$BIN" open --key "$TMP/bob.key" --in "$TMP/msg.rec.ct" --out "$TMP/bob.pt" 2>/dev/null; then
+    fail "wrong recipient key accepted"
+fi
+[ ! -e "$TMP/bob.pt" ] || fail "wrong recipient key left output"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+        --in "$TMP/msg.rec.ct" --out "$TMP/need.pt" 2>/dev/null; then
+    fail "unsigned envelope accepted with --pub"
+fi
+[ ! -e "$TMP/need.pt" ] || fail "unsigned envelope with --pub left output"
+if "$BIN" open --seed-file "$PASS" --in "$TMP/msg.rec.ct" --out "$TMP/mix.pt" 2>/dev/null; then
+    fail "recipient envelope opened in seed mode"
+fi
+if "$BIN" open --key "$TMP/alice.key" --in "$TMP/msg.seed.ct" --out "$TMP/mix.pt" 2>/dev/null; then
+    fail "seed envelope opened with recipient key"
+fi
+if "$BIN" seal --pub "$TMP/alice.pub" --argon2-mem 8192 \
+        --in "$TMP/msg" --out "$TMP/argon.ct" 2>/dev/null; then
+    fail "recipient mode accepted --argon2-* options"
+fi
+[ ! -e "$TMP/argon.ct" ] || fail "recipient mode with argon options left output"
+
+# Recipient large multi-chunk roundtrip.
+"$BIN" seal --pub "$TMP/alice.pub" --in "$TMP/big" --out "$TMP/big.rec.ct" ||
+    fail "recipient seal big"
+[ "$(fsize "$TMP/big.rec.ct")" = 2098357 ] ||
+    fail "recipient big envelope size: $(fsize "$TMP/big.rec.ct")"
+"$BIN" open --key "$TMP/alice.key" --in "$TMP/big.rec.ct" --out "$TMP/big.rec.pt" ||
+    fail "recipient open big"
+cmp -s "$TMP/big" "$TMP/big.rec.pt" || fail "recipient roundtrip big"
+
+# ---- recipient mode, signed ----
+"$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/signer.key" \
+    --in "$TMP/msg" --out "$TMP/msg.signed.ct" || fail "signed seal"
+[ "$(hdr6 "$TMP/msg.signed.ct")" = "415302010201" ] ||
+    fail "signed header: $(hdr6 "$TMP/msg.signed.ct")"
+[ "$(fsize "$TMP/msg.signed.ct")" = 1278 ] ||
+    fail "signed envelope size: $(fsize "$TMP/msg.signed.ct")"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+    --in "$TMP/msg.signed.ct" --out "$TMP/msg.signed.pt" || fail "signed open"
+cmp -s "$TMP/msg" "$TMP/msg.signed.pt" || fail "signed roundtrip"
+
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/bob.pub" \
+        --in "$TMP/msg.signed.ct" --out "$TMP/wrongsigner.pt" 2>/dev/null; then
+    fail "wrong expected signer accepted"
+fi
+[ ! -e "$TMP/wrongsigner.pt" ] || fail "wrong expected signer left output"
+if "$BIN" open --key "$TMP/alice.key" --in "$TMP/msg.signed.ct" --out "$TMP/nosigcheck.pt" 2>/dev/null; then
+    fail "signed envelope accepted without --pub"
+fi
+[ ! -e "$TMP/nosigcheck.pt" ] || fail "signed envelope without --pub left output"
+
+# Tamper with header bytes and every region of the signature trailer.
+sz="$(fsize "$TMP/msg.signed.ct")"
+tbase=$((sz - 102))
+for off in 2 4 6 10 14 20 "$((tbase + 0))" "$((tbase + 1))" "$((tbase + 2))" \
+           "$((tbase + 3))" "$((tbase + 4))" "$((tbase + 5))" "$((tbase + 6))" \
+           "$((tbase + 37))" "$((tbase + 38))" "$((tbase + 70))" "$((sz - 1))"; do
+    cp "$TMP/msg.signed.ct" "$TMP/sigtamper.ct"
+    flip_byte "$TMP/sigtamper.ct" "$off"
+    if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+            --in "$TMP/sigtamper.ct" --out "$TMP/sigtamper.pt" 2>/dev/null; then
+        fail "signed envelope byte $off tamper accepted"
+    fi
+    [ ! -e "$TMP/sigtamper.pt" ] || fail "signature tamper left output"
+done
+head -c $((sz - 1)) "$TMP/msg.signed.ct" > "$TMP/sigtrunc.ct"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+        --in "$TMP/sigtrunc.ct" --out "$TMP/sigtrunc.pt" 2>/dev/null; then
+    fail "truncated signature accepted"
+fi
+[ ! -e "$TMP/sigtrunc.pt" ] || fail "truncated signature left output"
+
+# Recipient seal must reject malformed public key files.
+printf 'not a public key' > "$TMP/garbage.pub"
+if "$BIN" seal --pub "$TMP/garbage.pub" --in "$TMP/msg" --out "$TMP/g.ct" 2>/dev/null; then
+    fail "garbage recipient public key accepted"
+fi
+[ ! -e "$TMP/g.ct" ] || fail "garbage public key left output"
+
+# ---- detached signatures ----
+"$BIN" sign --key "$TMP/signer.key" --in "$TMP/msg" --out "$TMP/msg.sig" ||
+    fail "detached sign"
+[ "$(fsize "$TMP/msg.sig")" = 102 ] || fail "detached signature size"
+[ "$(od -An -tx1 -N4 "$TMP/msg.sig" | tr -d ' \n')" = "41535331" ] ||
+    fail "detached signature magic"
+out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" --in "$TMP/msg")" ||
+    fail "detached verify"
+[ "$out" = "signature valid" ] || fail "detached verify output: $out"
+if "$BIN" verify --pub "$TMP/alice.pub" --sig "$TMP/msg.sig" --in "$TMP/msg" >/dev/null 2>&1; then
+    fail "detached verify accepted wrong public key"
+fi
+if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" --in "$TMP/other" >/dev/null 2>&1; then
+    fail "detached verify accepted wrong message"
+fi
+cp "$TMP/msg.sig" "$TMP/msg.sig.bad"
+flip_byte "$TMP/msg.sig.bad" 101
+if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig.bad" --in "$TMP/msg" >/dev/null 2>&1; then
+    fail "detached verify accepted tampered signature"
+fi
+head -c 101 "$TMP/msg.sig" > "$TMP/msg.sig.short"
+if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig.short" --in "$TMP/msg" >/dev/null 2>&1; then
+    fail "detached verify accepted short signature file"
+fi
+# Verify from stdin.
+out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" < "$TMP/msg")" ||
+    fail "detached verify stdin"
+[ "$out" = "signature valid" ] || fail "detached verify stdin output"
+
+# ---- hash ----
+check_hash() {
+    awk -v l="$1" -v h="$2" '$1 == l && $2 == h { found = 1 } END { exit !found }' "$TMP/hash"
+}
+"$BIN" hash < "$TMP/empty" > "$TMP/hash" || fail "hash empty"
+check_hash "sha256:" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ||
+    fail "empty SHA-256"
+check_hash "sha3-256:" "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a" ||
+    fail "empty SHA3-256"
+check_hash "sha512:" "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e" ||
+    fail "empty SHA-512"
+check_hash "blake2b-512:" "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce" ||
+    fail "empty BLAKE2b-512"
+printf 'abc' > "$TMP/abc"
+"$BIN" hash --in "$TMP/abc" > "$TMP/hash"
+check_hash "sha256:" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ||
+    fail "abc SHA-256"
+
+# ---- argument errors ----
+expect_usage() {
+    if "$BIN" "$@" >/dev/null 2>&1; then
+        fail "unexpected success: $*"
+    fi
+}
+expect_usage seal
+expect_usage open
+expect_usage sign
+expect_usage verify
+expect_usage seal --seed-file "$PASS" --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct"
+expect_usage seal --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct" --bogus 1
+expect_usage open --seed-file "$PASS" --pub "$TMP/signer.pub" --in "$TMP/msg.rec.ct" --out "$TMP/u.pt"
+expect_usage hash --bogus
+expect_usage bench extra
+
+# ---- legacy CLI still works ----
+LEGACY_SEED="$TMP/legacy.seed"
+printf 'Aa1_.xY9\n' > "$LEGACY_SEED"
+"$BIN" encrypt --seed-file "$LEGACY_SEED" --in "$TMP/msg" --out "$TMP/legacy.ct" ||
+    fail "legacy encrypt"
+[ "$(cut -c1-6 "$TMP/legacy.ct")" = "PtUFAP" ] || fail "legacy header changed"
+"$BIN" decrypt --seed-file "$LEGACY_SEED" --in "$TMP/legacy.ct" --out "$TMP/legacy.pt" ||
+    fail "legacy decrypt"
+cmp -s "$TMP/msg" "$TMP/legacy.pt" || fail "legacy roundtrip"
+
+echo "v2 CLI tests: all passed"

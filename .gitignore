@@ -4,6 +4,14 @@ tests/test_core
 tests/test_codec
 tests/test_engine
 tests/test_message
+tests/test_sha2
+tests/test_keccak
+tests/test_chacha
+tests/test_blake2b
+tests/test_argon2
+tests/test_mlkem
+tests/test_curve
+tests/test_sigil2
 *.o
 *.swp
 *~

@@ -1,24 +1,23 @@
 # ATLAS-Sigil
 
 **ATLAS-Sigil** is the ATLAS constellation's from-scratch cryptography
-project. It exists to understand and build encryption, decryption and
-authentication from first principles — every byte, round, padding rule,
-nonce and failure path owned and proven by us, not wrapped around a borrowed
-cipher.
+project. Every byte, round, padding rule, nonce and failure path is owned and
+tested here rather than wrapped around a borrowed cipher library.
 
-It ships as two front ends over the same engine:
+It ships as two front ends over the same C99 engine:
 
+- **ATLAS-Sigil CLI** (`atlas-sigil`) — legacy text encryption/decryption
+  plus the v2 "Constellation" envelope: hybrid X25519 + ML-KEM-768 recipient
+  encryption, Argon2id passphrase mode, Ed25519 signatures, hashing and
+  benchmarks.
 - **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
-  everyday encryption and decryption without commands.
-- **ATLAS-Sigil CLI** (`atlas-sigil`) — a small C99 command-line tool for
-  scripts, pipes and files.
+  the legacy v0.1 text format (unchanged in v0.4).
 
-> **Stage: v0.1 prototype (unreviewed).** Encryption, decryption and
-> authentication work end-to-end for experiments. New messages use the
-> seed-driven v0.1 key recipe; legacy v0 ciphertext still decrypts. The cipher
-> is custom, the KDF is fast rather than password-hardened, and shorter seeds
-> are still accepted for compatibility. **Random generates a full 32-character
-> seed.** **Do not use it to protect real secrets.**
+> **Stage: v0.4 experimental (unreviewed, not audited).** The v2 envelope is
+> implemented end-to-end from standard primitives written from scratch and
+> checked against published vectors, but the composition itself has no external
+> review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
+> for compatibility only. **Do not use this build to protect real secrets.**
 
 ## Why
 
@@ -28,14 +27,47 @@ and test-first, and follows the ATLAS standard: fastest without lies, safest
 without exceptions, lightest without bloat, unique in design and written from
 scratch. The engine and CLI need only C99, libc and POSIX; the optional desktop
 front end uses the native GTK3 already present on the ATLAS desktop — no
-Electron, WebEngine or bundled runtime.
+Electron, WebEngine, OpenSSL or bundled runtime.
+
+## What is in v0.4
+
+Implemented from scratch in `src/`, with tests in `tests/`:
+
+| Area | Files | Tests |
+| --- | --- | --- |
+| SHA-256/512, HMAC, HKDF | `sha2.c` | 43 |
+| Keccak, SHA-3, SHAKE | `keccak.c` | 24 |
+| ChaCha20, HChaCha20, Poly1305, (X)ChaCha20-Poly1305 | `chacha.c` | 35 |
+| BLAKE2b | `blake2b.c` | 21 |
+| Argon2d/i/id | `argon2.c` | 22 |
+| X25519, Ed25519 | `curve25519.c` | 97 |
+| ML-KEM-768 (FIPS 203) | `mlkem.c` | 17 incl. 7 official ACVP vectors |
+| v2 "Constellation" envelope | `sigil2.c` | 150 library + CLI script |
+
+The **v2 envelope (format `0x02`)** provides:
+
+- **Recipient mode:** per-message ephemeral X25519 + ML-KEM-768 encapsulation,
+  combined through HKDF-SHA512 with the full header bound as salt and AAD.
+  Recovering the key requires breaking both X25519 and ML-KEM-768.
+- **Passphrase mode:** Argon2id (16-byte random salt, default 64 MiB / t=3 /
+  p=1, accepted range 8–256 MiB) with passphrases of 16–256 bytes.
+- **Streaming AEAD:** 1 MiB XChaCha20-Poly1305 chunks with counter/final-flag
+  nonces and header/index/final AAD; reordering, duplication, truncation,
+  extension and tampering fail closed in constant memory.
+- **Optional sender signature:** Ed25519 trailer over the envelope, accepted
+  only when opened with the expected signer public key.
+- **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
+  ML-KEM-768), `sign`, `verify`, `hash`, `bench`.
+
+For the full byte-level construction, test-vector provenance and honest limits,
+read [docs/CRYPTO.md](docs/CRYPTO.md).
 
 ## Build, test, install
 
 ```sh
-make                 # builds ./atlas-sigil and, when GTK3 dev files exist, ./atlas-sigil-gui
+make                 # ./atlas-sigil and, when GTK3 dev files exist, ./atlas-sigil-gui
 make gui             # build only the GTK3 desktop app (clear error if GTK3 is missing)
-make test            # core, codec, engine, message, CLI, status and GUI argument tests
+make test            # primitive vectors, v2 library, legacy CLI/GUI checks, v2 CLI script
 make install         # ~/.local/bin + desktop entry + icon (PREFIX overridable)
 make clean
 ```
@@ -43,40 +75,44 @@ make clean
 If GTK3 development files are not installed, `make` still builds the CLI and
 `make install` skips the GUI; `make gui` reports the missing dependency.
 
-## Desktop app
-
-```sh
-./atlas-sigil-gui    # or launch "ATLAS-Sigil" from the menu after make install
-```
-
-- **Seed card:** type or paste 8–32 characters from the 84-character seed
-  alphabet, or press **Random** for a fresh 32-character seed. The seed is
-  hidden by default; **Show** reveals it and **Copy** copies it. The seed is
-  kept in process memory and is never placed in argv, logs or status files.
-- **Encrypt tab:** enter plaintext, press **Encrypt** (or `Ctrl+Enter`), then
-  **Copy ciphertext** or **Send to Decrypt**. Every encryption uses a fresh
-  random nonce, so encrypting the same message twice gives different text.
-- **Decrypt tab:** paste ciphertext (line breaks and spaces are ignored), press
-  **Decrypt** (or `Ctrl+Enter`). A wrong seed, changed character or truncated
-  text fails closed with no plaintext shown.
-- **Binary plaintext:** when decrypted bytes are not valid UTF-8 text, the GUI
-  shows a hex view and the copy button becomes **Copy hex**. The CLI can
-  encrypt arbitrary binary input; the GUI decrypts and displays it.
-- **Prototype warning:** the GUI repeats that this is a custom v0.1 cipher with
-  a fast KDF and unaudited design and must not be used for real secrets.
-
-The GUI calls the project's in-memory message API directly; it does **not**
-shell out to the CLI. GUI and CLI share the same wire format, so messages
-encrypted in one can be decrypted by the other. `make install` writes the
-launcher with the absolute installed binary path, so Rofi/other launchers still
-find it when the compositor's `PATH` does not include `~/.local/bin`.
-
-```sh
-atlas-sigil-gui --version
-atlas-sigil-gui --help
-```
-
 ## CLI
+
+### v2 "Constellation" envelope
+
+```sh
+# Create a recipient identity (private key is written 0600, never printed).
+atlas-sigil keygen --out alice.key --pub alice.pub
+
+# Recipient mode, signed by a sender identity.
+atlas-sigil seal --pub alice.pub --sign-key sender.key --in note.txt --out note.sigil2
+atlas-sigil open --key alice.key --pub sender.pub --in note.sigil2 --out note.txt
+
+# Passphrase mode (file must hold 16-256 bytes; one trailing newline ignored).
+atlas-sigil seal --seed-file passphrase.txt --in note.txt --out note.pass.sigil2
+atlas-sigil open --seed-file passphrase.txt --in note.pass.sigil2 --out note.txt
+
+# Detached signatures, hashing, benchmarks.
+atlas-sigil sign --key sender.key --in note.txt --out note.sig
+atlas-sigil verify --pub sender.pub --sig note.sig --in note.txt
+atlas-sigil hash --in note.txt
+atlas-sigil bench
+```
+
+- `--in` / `--out` default to stdin/stdout; `-` means the same.
+- `seal` takes exactly one of `--seed-file` (passphrase/Argon2id mode) or
+  `--pub` (recipient mode). `--sign-key` is only valid in recipient mode.
+  `--argon2-mem KiB`, `--argon2-time N` and `--argon2-lanes N` tune seed
+  mode only (defaults: 65536 KiB, 3, 1; limits: 8192–262144 KiB, 1–64, 1–16).
+- `open` stages plaintext and releases it only after every chunk verifies.
+  A signed envelope requires `--pub SIGNER`; an unsigned envelope rejects
+  `--pub`. Wrong key/passphrase or any tamper exits non-zero and leaves no
+  output file (an existing output file is preserved).
+- `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512.
+- `bench` prints measured timings for the primitives and default Argon2id.
+- Exit code 0 means success; 1 is a runtime/verification failure; 2 is a usage
+  error.
+
+### Legacy text format (`encrypt` / `decrypt`)
 
 ```sh
 printf 'Aa1_.xY9\n' > seed.txt
@@ -86,20 +122,13 @@ printf 'hello' | atlas-sigil encrypt --seed-file seed.txt > message.sigil
 atlas-sigil decrypt --seed-file seed.txt < message.sigil
 ```
 
-`encrypt` and `decrypt` also accept `--in FILE` and `--out FILE`;
-`-` or an omitted option means stdin/stdout. The seed file holds 8–32
-characters from the 84-character seed alphabet (one trailing newline is
-ignored). The seed is **never** accepted in argv.
-
-Ciphertext is text: every payload byte becomes two characters from
-`A–Z a–z 0–9`. Hidden inside the payload are a magic/version header, a fresh
-16-byte nonce, the ciphertext and a 16-byte authentication tag. New messages
-use envelope format `0x01` and the v0.1 seed-driven key recipe; decryption
-also accepts legacy `0x00` v0 messages and picks the matching key derivation
-from the header. Unknown versions fail closed. Decryption verifies the tag
-before releasing plaintext; wrong seed, tampering, truncation or invalid pairs
-fail closed. File outputs are written to a temporary file and renamed only on
-success.
+The seed file holds 8–32 characters from the 84-character seed alphabet (one
+trailing newline ignored); the seed is never accepted in argv. New messages use
+envelope format `0x01` and the v0.1 seed-driven key recipe; decryption also
+accepts legacy `0x00` messages. Ciphertext is text with two characters per
+byte. Unknown versions fail closed, decryption releases plaintext only after
+verification, and file outputs are temp-and-rename. `open` does **not** read
+this format — use `decrypt` for legacy messages.
 
 ```sh
 atlas-sigil --version
@@ -107,28 +136,59 @@ atlas-sigil --help
 atlas-sigil --status [--json]
 ```
 
-`--status` publishes `status.json` atomically under
-`<cache>/atlas-sigil/` and prints it. Cache root resolution follows the
-ATLAS family contract: `$ATLAS_CACHE_DIR`, else `$XDG_CACHE_HOME`, else
-`~/.cache`. A status write failure never makes the command fail.
+## Desktop app
 
-## Design
+```sh
+./atlas-sigil-gui    # or launch "ATLAS-Sigil" from the menu after make install
+```
 
-- [docs/SPEC.md](docs/SPEC.md) — v0.1 working specification: alphabet, pair
-  mapping, Sigil Core v0, the v0.1 seed-driven key recipe, legacy v0 key
-  derivation, keystream, tag, wire envelope, CLI and desktop GUI behaviour.
-- [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model and
-  milestone roadmap.
+The GTK3 app is unchanged and still uses the legacy v0.1 flow:
+
+- **Seed card:** type or paste 8–32 characters from the 84-character seed
+  alphabet, or press **Random** for a fresh 32-character seed. The seed is
+  hidden by default; **Show** reveals it and **Copy** copies it. It stays in
+  process memory and is never placed in argv, logs or status files.
+- **Encrypt tab:** enter plaintext, press **Encrypt** (or `Ctrl+Enter`), then
+  **Copy ciphertext** or **Send to Decrypt**. Every encryption uses a fresh
+  random nonce.
+- **Decrypt tab:** paste ciphertext (line breaks and spaces are ignored), press
+  **Decrypt** (or `Ctrl+Enter`). A wrong seed, changed character or truncated
+  text fails closed with no plaintext shown.
+- **Binary plaintext:** non-UTF-8 decrypted bytes are shown in a hex view and
+  the copy button becomes **Copy hex**.
+- **Prototype warning:** the GUI states that this is a custom v0.1 cipher with
+  a fast KDF and must not protect real secrets.
+
+The GUI calls the in-memory message API directly and never shells out to the
+CLI. GUI and CLI share the legacy wire format. `make install` writes the
+launcher with the absolute installed binary path.
+
+## Design and documents
+
+- [docs/CRYPTO.md](docs/CRYPTO.md) — v2 envelope specification, primitive
+  test-vector provenance, CLI summary, honest limits.
+- [docs/SPEC.md](docs/SPEC.md) — legacy v0/v0.1 working specification, plus a
+  v2 overview and CLI section.
+- [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — night-shift milestones M1–M10.
+- [docs/NIGHT_CHECKPOINT.md](docs/NIGHT_CHECKPOINT.md) — live progress notes.
+
+**Honest status:** experimental, not audited, no formal side-channel review.
+The v0.1 legacy format is deliberately weak by modern standards. Passing the
+included vectors and negative tests is necessary but not sufficient for
+security; do not protect real secrets with this release.
 
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version`, `present`,
-  `updated`, `stage`, `cipher` (`sigil-core-v0.1`).
+  [--json]`: `node`, `contract` (1), `version` (`0.4.0`), `present`,
+  `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
+  `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.
 - **Hook:** `atlas-sigil --status --json` or read
   `<cache>/atlas-sigil/status.json`; no daemon, socket or broker. Missing or
-  corrupt file = treat as absent.
+  corrupt file = treat as absent. Cache root follows `$ATLAS_CACHE_DIR`, else
+  `$XDG_CACHE_HOME`, else `~/.cache`.
 
 ## License
 

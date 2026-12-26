@@ -1,9 +1,12 @@
 # ATLAS-Sigil working specification
 
-**Status:** v0.1 working specification; prototype engine, CLI and GTK3 desktop
-GUI implemented and tested (unreviewed). New encryptions use format `0x01` and
-the v0.1 recipe; legacy `0x00` envelopes remain decryptable. Not for real
-secrets.
+**Status:** working specification for the legacy v0/v0.1 text format **and**
+the additive v2 "Constellation" envelope (format `0x02`). Version 0.4.0 ships
+from-scratch primitives, the v2 CLI commands and the unchanged legacy CLI/GUI
+flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
+`0x00` envelopes remain decryptable. Experimental and unreviewed — not for
+real secrets. The complete v2 cryptographic specification, vector provenance
+and CLI details live in [CRYPTO.md](CRYPTO.md).
 
 ## 1. Roles
 
@@ -308,7 +311,88 @@ other invalid character or pair.
 - Not audited, not constant-time everywhere, no fuzzing or side-channel review
   yet. Treat v0.1 as a teaching prototype.
 
-## 6. Guardrails
+## 6. v2 "Constellation" envelope (format 0x02)
+
+v2 is a separate binary format used by the new `keygen`, `seal`, `open`,
+`sign` and `verify` commands. It does not change the legacy text format in
+sections 1–5. Full byte-level details and test-vector provenance are in
+[CRYPTO.md](CRYPTO.md); the summary here is for orientation.
+
+- **Primitives:** from-scratch SHA-256/512, HMAC, HKDF-SHA512, SHA-3/SHAKE,
+  ChaCha20/HChaCha20/Poly1305/XChaCha20-Poly1305, BLAKE2b, Argon2id, X25519,
+  Ed25519 and ML-KEM-768. No external crypto library is linked into the engine.
+- **Header:** 14-byte fixed header: magic `"AS"`, version `0x02`, suite
+  `0x01`, mode (`0x01` seed / `0x02` recipient), flags (bit 0 = signed),
+  `LE32` chunk size (must be `1048576`), `LE32` reserved (must be `0`).
+  Unknown versions, suites, modes, flags or sizes are rejected.
+- **Seed/passphrase mode (header 46 bytes):** passphrase **16–256 bytes**
+  (legacy 8–32-character seeds remain for `encrypt`/`decrypt` only),
+  16-byte random salt, Argon2id parameters `m` (8–256 MiB, default 64 MiB),
+  `t` (1–64, default 3), `p` (1–16, default 1), `m >= 8p`.
+  `master = Argon2id(passphrase, salt, m, t, p)`;
+  `key = HKDF-SHA512(salt = full header, IKM = master, info = "ATLAS-SIGIL-V2 seed")`.
+- **Recipient mode (header 1134 bytes):** ephemeral X25519 public key (32) and
+  ML-KEM-768 ciphertext (1088). Seal performs fresh ephemeral X25519 plus
+  ML-KEM-768 encapsulation; `key = HKDF-SHA512(salt = full header,
+  IKM = ss_x25519 || ss_mlkem, info = "ATLAS-SIGIL-V2 recipient")`.
+  All-zero X25519 shared secrets and non-canonical ML-KEM encapsulation keys
+  are rejected. Per-message ephemeral keys give forward secrecy for the
+  transport key exchange; breaking the envelope requires breaking both
+  X25519 and ML-KEM-768.
+- **Chunked AEAD:** plaintext is split into 1 MiB chunks. Each record is
+  `LE32(ct_len) || ciphertext || tag(16)`. `ct_len < 1048576` marks the
+  final record, so exact multiples of 1 MiB end with an extra empty final
+  record. Nonce = `"ATLAS-V2-CHUNK!!"` (16) || final flag (1) || three zero
+  bytes || `LE32(chunk_index)`. AAD = full header || `LE64(chunk_index)` ||
+  final flag. Reordering, duplication, truncation, extension and any tamper
+  fail closed.
+- **Optional sender signature (recipient mode only):** 102-byte trailer
+  `"ASG2" || version(1) || alg(1 = Ed25519) || signer_pub(32) || sig(64)`,
+  where `sig` is Ed25519 over
+  `SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes before trailer)`.
+  Opening a signed envelope requires the expected signer public key; unsigned
+  envelopes opened with an expected signer are rejected.
+- **Identities:** `keygen` creates a secret `"ASK1"` bundle (2469 bytes:
+  Ed25519 seed, X25519 secret, ML-KEM-768 decapsulation key) and a public
+  `"ASP1"` bundle (1253 bytes: Ed25519 public key, X25519 public key, ML-KEM
+  encapsulation key). Secret keys are written atomically with mode 0600 and
+  are never printed.
+- **Detached signatures:** `sign` writes a 102-byte `"ASS1"` file
+  (`version(1) || alg(1) || signer_pub(32) || sig(64)`) with the same domain
+  over the message; `verify` checks the embedded key against `--pub` and
+  the signature.
+
+### 6.1 v2 CLI
+
+```sh
+atlas-sigil keygen --out PRIVATE --pub PUBLIC
+atlas-sigil seal --seed-file PASSFILE --in FILE --out FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]
+atlas-sigil seal --pub PUBLIC [--sign-key PRIVATE] --in FILE --out FILE
+atlas-sigil open --seed-file PASSFILE --in FILE --out FILE
+atlas-sigil open --key PRIVATE [--pub SIGNER] --in FILE --out FILE
+atlas-sigil sign --key PRIVATE --in FILE --out SIG
+atlas-sigil verify --pub PUBLIC --sig SIG --in FILE
+atlas-sigil hash --in FILE
+atlas-sigil bench
+```
+
+`--in` and `--out` default to stdin/stdout. `open` stages plaintext in a
+temporary file (or an unlinked temporary for stdout) and releases it only
+after every chunk and the optional signature verify; an existing output file
+is preserved on failure. `--sign-key` requires `--pub`; `--argon2-*`
+options apply only to `--seed-file`; signed envelopes require `--pub` when
+opened. `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 digests.
+`bench` prints measured primitive timings.
+
+### 6.2 v2 limits
+
+Experimental and unreviewed. The format is our own composition with no external
+vectors; tests cover deterministic construction, round-trips across chunk
+boundaries, wrong keys, tampering, truncation and malformed headers. Legacy
+v0/v0.1 remains weak and is kept only for compatibility. The GUI still uses
+only the legacy v0.1 flow. Do not protect real secrets yet.
+
+## 7. Guardrails
 
 - Implement both encryption and decryption; decryption is the inverse and is
   tested separately through round-trip tests.

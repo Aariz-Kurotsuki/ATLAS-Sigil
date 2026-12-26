@@ -1,8 +1,8 @@
 # ML-KEM-768 official NIST ACVP sample vectors (FIPS 203)
 # Source: https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-keyGen-FIPS203
 #         https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203
-# Retrieved 2026-12-27.  isSample=true.  Extracted first 2 keyGen, 3 encapsulation
-# and 3 decapsulation (incl. VAL/implicit-rejection) ML-KEM-768 cases.
+# Retrieved 2026-12-27.  isSample=true.  Extracted 2 keyGen, 3 encapsulation
+# and 2 decapsulation (VAL) ML-KEM-768 cases (7 total).
 KEYGEN tc=26
 d=662F991D44C84D2580DD89393968EC2DDD33B905195C3596EC5293CD714F78CB
 z=C843F5583D31B7593C28859DA3A127764D124352B6A7CC5B87D74FFC22894E05

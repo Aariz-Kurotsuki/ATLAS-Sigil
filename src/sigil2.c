@@ -1,0 +1,686 @@
+/* sigil2.c — ATLAS-Sigil v2 "Constellation" envelope.  See sigil2.h for the
+ * wire format and construction.  Strictly from-scratch primitives; POSIX
+ * read/write only; no malloc beyond the fixed streaming buffers and the
+ * Argon2id working memory (freed and wiped before returning). */
+#define _POSIX_C_SOURCE 200809L
+#include "sigil2.h"
+#include "argon2.h"
+#include "chacha.h"
+#include "sha2.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define SEED_OFF_SALT 14u
+#define SEED_OFF_M 30u
+#define SEED_OFF_T 38u
+#define SEED_OFF_P 42u
+#define RECIP_OFF_EPK 14u
+#define RECIP_OFF_CTKEM 46u
+
+static const char HKDF_INFO_SEED[] = "ATLAS-SIGIL-V2 seed";
+static const char HKDF_INFO_RECIP[] = "ATLAS-SIGIL-V2 recipient";
+static const uint8_t CHUNK_NONCE_PREFIX[16] = {
+    'A','T','L','A','S','-','V','2','-','C','H','U','N','K','!','!'
+};
+
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    if (!v) return;
+    while (n--) *v++ = 0;
+}
+
+static void put_u32le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static uint32_t get_u32le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void put_u64le(uint8_t *p, uint64_t v) {
+    int i;
+    for (i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
+}
+static uint64_t get_u64le(const uint8_t *p) {
+    uint64_t v = 0;
+    int i;
+    for (i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+
+static void set_err(char *err, size_t n, const char *msg) {
+    if (err && n) snprintf(err, n, "%s", msg);
+}
+
+static int write_full(int fd, const uint8_t *buf, size_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, buf, n);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (w == 0) { errno = EIO; return -1; }
+        buf += (size_t)w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* 0 = read exactly n bytes; 1 = clean EOF at byte 0; -1 = error or short. */
+static int read_full(int fd, uint8_t *buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return got == 0 ? 1 : -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+/* 0 = EOF (nothing more), -1 = extra data or read error. */
+static int expect_eof(int fd) {
+    uint8_t b;
+    for (;;) {
+        ssize_t r = read(fd, &b, 1);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return 0;
+        return -1;
+    }
+}
+
+/* --- identity bundles ---------------------------------------------------- */
+
+void sg2_options_init(sg2_options *opt) {
+    if (!opt) return;
+    memset(opt, 0, sizeof *opt);
+    opt->mode = SG2_MODE_SEED;
+    opt->argon_m_kib = SG2_ARGON_M_DEFAULT_KIB;
+    opt->argon_t = SG2_ARGON_T_DEFAULT;
+    opt->argon_p = SG2_ARGON_P_DEFAULT;
+}
+
+int sg2_id_generate(sg2_secret_id *sec, sg2_public_id *pub,
+                    const uint8_t random[SG2_ID_RANDOM_SIZE]) {
+    const uint8_t *d, *z;
+    if (!sec || !pub || !random) return -1;
+    memset(sec, 0, sizeof *sec);
+    memset(pub, 0, sizeof *pub);
+    d = random + 64;
+    z = random + 96;
+    memcpy(sec->ed_seed, random, 32);
+    memcpy(sec->x_secret, random + 32, 32);
+    if (sg_mlkem768_keygen(pub->mlkem_ek, sec->mlkem_dk, d, z) != 0) {
+        wipe(sec, sizeof *sec);
+        wipe(pub, sizeof *pub);
+        return -1;
+    }
+    sg_ed25519_public_key(pub->ed_pub, sec->ed_seed);
+    sg_x25519_base(pub->x_pub, sec->x_secret);
+    return 0;
+}
+
+int sg2_id_public_from_secret(sg2_public_id *pub, const sg2_secret_id *sec) {
+    if (!pub || !sec) return -1;
+    sg_ed25519_public_key(pub->ed_pub, sec->ed_seed);
+    sg_x25519_base(pub->x_pub, sec->x_secret);
+    memcpy(pub->mlkem_ek, sec->mlkem_dk + 384u * 3u, SG_MLKEM768_EK_BYTES);
+    return 0;
+}
+
+size_t sg2_secret_id_encode(uint8_t out[SG2_ID_SECRET_SIZE],
+                            const sg2_secret_id *sec) {
+    if (!out || !sec) return 0;
+    out[0] = 'A'; out[1] = 'S'; out[2] = 'K'; out[3] = '1';
+    out[4] = 1u;
+    memcpy(out + 5, sec->ed_seed, 32);
+    memcpy(out + 37, sec->x_secret, 32);
+    memcpy(out + 69, sec->mlkem_dk, SG_MLKEM768_DK_BYTES);
+    return SG2_ID_SECRET_SIZE;
+}
+
+int sg2_secret_id_decode(sg2_secret_id *sec, const uint8_t *in, size_t len) {
+    if (!sec || !in || len != SG2_ID_SECRET_SIZE) return -1;
+    if (in[0] != 'A' || in[1] != 'S' || in[2] != 'K' || in[3] != '1' ||
+        in[4] != 1u) return -1;
+    memcpy(sec->ed_seed, in + 5, 32);
+    memcpy(sec->x_secret, in + 37, 32);
+    memcpy(sec->mlkem_dk, in + 69, SG_MLKEM768_DK_BYTES);
+    return 0;
+}
+
+size_t sg2_public_id_encode(uint8_t out[SG2_ID_PUBLIC_SIZE],
+                            const sg2_public_id *pub) {
+    if (!out || !pub) return 0;
+    out[0] = 'A'; out[1] = 'S'; out[2] = 'P'; out[3] = '1';
+    out[4] = 1u;
+    memcpy(out + 5, pub->ed_pub, 32);
+    memcpy(out + 37, pub->x_pub, 32);
+    memcpy(out + 69, pub->mlkem_ek, SG_MLKEM768_EK_BYTES);
+    return SG2_ID_PUBLIC_SIZE;
+}
+
+int sg2_public_id_decode(sg2_public_id *pub, const uint8_t *in, size_t len) {
+    if (!pub || !in || len != SG2_ID_PUBLIC_SIZE) return -1;
+    if (in[0] != 'A' || in[1] != 'S' || in[2] != 'P' || in[3] != '1' ||
+        in[4] != 1u) return -1;
+    memcpy(pub->ed_pub, in + 5, 32);
+    memcpy(pub->x_pub, in + 37, 32);
+    memcpy(pub->mlkem_ek, in + 69, SG_MLKEM768_EK_BYTES);
+    return 0;
+}
+
+/* --- shared helpers ------------------------------------------------------ */
+
+static int valid_argon_params(uint64_t m_kib, uint32_t t, uint32_t p) {
+    if (p < 1u || p > SG2_ARGON_P_MAX) return 0;
+    if (t < 1u || t > SG2_ARGON_T_MAX) return 0;
+    if (m_kib < SG2_ARGON_M_MIN_KIB || m_kib > SG2_ARGON_M_MAX_KIB) return 0;
+    if (m_kib < 8u * (uint64_t)p) return 0;
+    return 1;
+}
+
+static void make_fixed_header(uint8_t hdr[SG2_FIXED_HDR_SIZE], uint8_t mode,
+                              uint8_t flags) {
+    hdr[0] = 'A';
+    hdr[1] = 'S';
+    hdr[2] = (uint8_t)SG2_VERSION;
+    hdr[3] = (uint8_t)SG2_SUITE_XCHACHA_POLY1305;
+    hdr[4] = mode;
+    hdr[5] = flags;
+    put_u32le(hdr + 6, SG2_CHUNK_SIZE);
+    put_u32le(hdr + 10, 0u);
+}
+
+static void make_chunk_nonce(uint8_t nonce[24], uint64_t idx, int final) {
+    memset(nonce, 0, 24);
+    memcpy(nonce, CHUNK_NONCE_PREFIX, 16);
+    nonce[16] = final ? 1u : 0u;
+    put_u32le(nonce + 20, (uint32_t)idx);
+}
+
+/* AAD = header || LE64(index) || final flag (max 1143 bytes). */
+static size_t make_chunk_aad(uint8_t *aad, const uint8_t *hdr, size_t hdrlen,
+                             uint64_t idx, int final) {
+    memcpy(aad, hdr, hdrlen);
+    put_u64le(aad + hdrlen, idx);
+    aad[hdrlen + 8] = final ? 1u : 0u;
+    return hdrlen + 9u;
+}
+
+typedef struct {
+    int active;
+    sg_sha512_ctx ctx;
+} sig_hash;
+
+static void sig_hash_begin(sig_hash *h, const uint8_t *hdr, size_t hdrlen) {
+    sg_sha512_init(&h->ctx);
+    sg_sha512_update(&h->ctx, SG2_SIG_DOMAIN, sizeof(SG2_SIG_DOMAIN) - 1u);
+    sg_sha512_update(&h->ctx, hdr, hdrlen);
+    h->active = 1;
+}
+static void sig_hash_update(sig_hash *h, const uint8_t *buf, size_t n) {
+    if (h->active) sg_sha512_update(&h->ctx, buf, n);
+}
+
+/* --- seal ---------------------------------------------------------------- */
+
+int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
+                const uint8_t *random, size_t random_len,
+                char *err_out, size_t err_n) {
+    uint8_t hdr[SG2_RECIPIENT_HDR_SIZE];
+    size_t hdrlen;
+    uint8_t key[32], master[32], ikm[64], ss_ec[32], ss_kem[32];
+    uint8_t eph[32], mlm[32];
+    uint8_t *inbuf = NULL, *outbuf = NULL, *work = NULL;
+    size_t work_bytes = 0;
+    sig_hash sh;
+    int rc = -1;
+    uint64_t idx;
+    uint8_t flags = 0;
+
+    if (err_out && err_n) err_out[0] = '\0';
+    if (!opt || !random) { set_err(err_out, err_n, "internal error: missing options"); return -1; }
+    memset(&sh, 0, sizeof sh);
+    memset(hdr, 0, sizeof hdr);
+    memset(key, 0, sizeof key);
+    memset(master, 0, sizeof master);
+    memset(ikm, 0, sizeof ikm);
+    memset(ss_ec, 0, sizeof ss_ec);
+    memset(ss_kem, 0, sizeof ss_kem);
+    memset(eph, 0, sizeof eph);
+    memset(mlm, 0, sizeof mlm);
+
+    if (opt->mode == SG2_MODE_SEED) {
+        uint64_t m;
+        if (opt->sign_seed) { set_err(err_out, err_n, "signing requires recipient mode"); return -1; }
+        if (!opt->passphrase ||
+            opt->passphrase_len < SG2_PASSPHRASE_MIN ||
+            opt->passphrase_len > SG2_PASSPHRASE_MAX) {
+            set_err(err_out, err_n, "passphrase must be 16-256 bytes");
+            return -1;
+        }
+        m = opt->argon_m_kib;
+        if (!valid_argon_params(m, opt->argon_t, opt->argon_p)) {
+            set_err(err_out, err_n, "invalid Argon2id parameters");
+            return -1;
+        }
+        if (random_len < SG2_SALT_SIZE) { set_err(err_out, err_n, "internal error: random too short"); return -1; }
+        make_fixed_header(hdr, SG2_MODE_SEED, 0);
+        memcpy(hdr + SEED_OFF_SALT, random, SG2_SALT_SIZE);
+        put_u64le(hdr + SEED_OFF_M, m);
+        put_u32le(hdr + SEED_OFF_T, opt->argon_t);
+        put_u32le(hdr + SEED_OFF_P, opt->argon_p);
+        hdrlen = SG2_SEED_HDR_SIZE;
+        work_bytes = (size_t)m * 1024u;
+        work = malloc(work_bytes);
+        if (!work) { set_err(err_out, err_n, "out of memory for Argon2id"); return -1; }
+        if (sg_argon2id(master, sizeof master, opt->passphrase, opt->passphrase_len,
+                        hdr + SEED_OFF_SALT, SG2_SALT_SIZE,
+                        opt->argon_t, (uint32_t)m, opt->argon_p,
+                        work, work_bytes) != 0) {
+            set_err(err_out, err_n, "Argon2id failed (invalid parameters)");
+            goto cleanup;
+        }
+        wipe(work, work_bytes);
+        free(work); work = NULL;
+        if (sg_hkdf_sha512(hdr, hdrlen, master, sizeof master,
+                           HKDF_INFO_SEED, sizeof(HKDF_INFO_SEED) - 1u,
+                           key, sizeof key) != 0) {
+            set_err(err_out, err_n, "HKDF failed");
+            goto cleanup;
+        }
+        wipe(master, sizeof master);
+    } else if (opt->mode == SG2_MODE_RECIPIENT) {
+        if (!opt->recipient) { set_err(err_out, err_n, "recipient public key required"); return -1; }
+        if (random_len < 64u) { set_err(err_out, err_n, "internal error: random too short"); return -1; }
+        memcpy(eph, random, 32);
+        memcpy(mlm, random + 32, 32);
+        if (opt->sign_seed) flags |= SG2_FLAG_SIGNED;
+        make_fixed_header(hdr, SG2_MODE_RECIPIENT, flags);
+        sg_x25519_base(hdr + RECIP_OFF_EPK, eph);
+        if (sg_mlkem768_encaps(hdr + RECIP_OFF_CTKEM, ss_kem,
+                               opt->recipient->mlkem_ek, mlm) != 0) {
+            set_err(err_out, err_n, "recipient ML-KEM key rejected");
+            goto cleanup;
+        }
+        if (sg_x25519_shared(ss_ec, eph, opt->recipient->x_pub) != 0) {
+            set_err(err_out, err_n, "recipient X25519 key rejected");
+            goto cleanup;
+        }
+        hdrlen = SG2_RECIPIENT_HDR_SIZE;
+        memcpy(ikm, ss_ec, 32);
+        memcpy(ikm + 32, ss_kem, 32);
+        if (sg_hkdf_sha512(hdr, hdrlen, ikm, sizeof ikm,
+                           HKDF_INFO_RECIP, sizeof(HKDF_INFO_RECIP) - 1u,
+                           key, sizeof key) != 0) {
+            set_err(err_out, err_n, "HKDF failed");
+            goto cleanup;
+        }
+        wipe(eph, sizeof eph);
+        wipe(mlm, sizeof mlm);
+        wipe(ss_ec, sizeof ss_ec);
+        wipe(ss_kem, sizeof ss_kem);
+        wipe(ikm, sizeof ikm);
+    } else {
+        set_err(err_out, err_n, "invalid mode");
+        return -1;
+    }
+
+    inbuf = malloc(SG2_CHUNK_SIZE);
+    outbuf = malloc(SG2_CHUNK_SIZE);
+    if (!inbuf || !outbuf) {
+        set_err(err_out, err_n, "out of memory for chunk buffers");
+        goto cleanup;
+    }
+    if (flags & SG2_FLAG_SIGNED) sig_hash_begin(&sh, hdr, hdrlen);
+    if (write_full(out_fd, hdr, hdrlen) != 0) {
+        set_err(err_out, err_n, "write failed");
+        goto cleanup;
+    }
+
+    for (idx = 0;; idx++) {
+        size_t have = 0;
+        int final;
+        uint8_t tag[SG2_TAG_SIZE], nonce[24], aad[SG2_RECIPIENT_HDR_SIZE + 9u];
+        uint8_t reclen[4];
+        size_t aadlen;
+
+        if (idx > 0xffffffffULL) {
+            set_err(err_out, err_n, "input too large for v2 envelope");
+            goto cleanup;
+        }
+        while (have < SG2_CHUNK_SIZE) {
+            ssize_t r = read(in_fd, inbuf + have, SG2_CHUNK_SIZE - have);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                set_err(err_out, err_n, "input read failed");
+                goto cleanup;
+            }
+            if (r == 0) break;
+            have += (size_t)r;
+        }
+        final = (have < SG2_CHUNK_SIZE);
+        make_chunk_nonce(nonce, idx, final);
+        aadlen = make_chunk_aad(aad, hdr, hdrlen, idx, final);
+        if (sg_xchacha20_poly1305_seal(key, nonce, aad, aadlen,
+                                       inbuf, have, outbuf, tag) != 0) {
+            set_err(err_out, err_n, "chunk seal failed");
+            goto cleanup;
+        }
+        put_u32le(reclen, (uint32_t)have);
+        if (write_full(out_fd, reclen, 4) != 0 ||
+            write_full(out_fd, outbuf, have) != 0 ||
+            write_full(out_fd, tag, SG2_TAG_SIZE) != 0) {
+            set_err(err_out, err_n, "write failed");
+            goto cleanup;
+        }
+        sig_hash_update(&sh, reclen, 4);
+        sig_hash_update(&sh, outbuf, have);
+        sig_hash_update(&sh, tag, SG2_TAG_SIZE);
+        wipe(outbuf, have);
+        if (final) break;
+    }
+
+    if (flags & SG2_FLAG_SIGNED) {
+        uint8_t digest[64], sig[64], pub[32], trailer[SG2_SIG_TRAILER_SIZE];
+        sg_sha512_final(&sh.ctx, digest);
+        sh.active = 0;
+        sg_ed25519_public_key(pub, opt->sign_seed);
+        if (sg_ed25519_sign(sig, digest, sizeof digest, opt->sign_seed) != 0) {
+            set_err(err_out, err_n, "signing failed");
+            goto cleanup;
+        }
+        trailer[0] = (uint8_t)SG2_SIG_MAGIC0;
+        trailer[1] = (uint8_t)SG2_SIG_MAGIC1;
+        trailer[2] = (uint8_t)SG2_SIG_MAGIC2;
+        trailer[3] = (uint8_t)SG2_SIG_MAGIC3;
+        trailer[4] = 1u;
+        trailer[5] = (uint8_t)SG2_SIG_ALG_ED25519;
+        memcpy(trailer + 6, pub, 32);
+        memcpy(trailer + 38, sig, 64);
+        if (write_full(out_fd, trailer, sizeof trailer) != 0) {
+            set_err(err_out, err_n, "write failed");
+            goto cleanup;
+        }
+        wipe(digest, sizeof digest);
+        wipe(sig, sizeof sig);
+    }
+    rc = 0;
+
+cleanup:
+    if (work) { wipe(work, work_bytes); free(work); }
+    if (inbuf) { wipe(inbuf, SG2_CHUNK_SIZE); free(inbuf); }
+    if (outbuf) { wipe(outbuf, SG2_CHUNK_SIZE); free(outbuf); }
+    wipe(key, sizeof key);
+    wipe(master, sizeof master);
+    wipe(ikm, sizeof ikm);
+    wipe(ss_ec, sizeof ss_ec);
+    wipe(ss_kem, sizeof ss_kem);
+    wipe(eph, sizeof eph);
+    wipe(mlm, sizeof mlm);
+    wipe(&sh, sizeof sh);
+    return rc;
+}
+
+/* --- open ---------------------------------------------------------------- */
+
+int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
+                char *err_out, size_t err_n) {
+    uint8_t hdr[SG2_RECIPIENT_HDR_SIZE];
+    uint8_t fixed[SG2_FIXED_HDR_SIZE];
+    size_t hdrlen;
+    uint8_t key[32], master[32], ikm[64], ss_ec[32], ss_kem[32];
+    uint8_t *inbuf = NULL, *outbuf = NULL, *work = NULL;
+    size_t work_bytes = 0;
+    sig_hash sh;
+    uint8_t flags, mode;
+    int rc = -1, signed_env = 0;
+    uint64_t idx;
+    uint8_t rec[4], tag[SG2_TAG_SIZE];
+
+    if (err_out && err_n) err_out[0] = '\0';
+    if (!opt) { set_err(err_out, err_n, "internal error: missing options"); return -1; }
+    memset(&sh, 0, sizeof sh);
+    memset(hdr, 0, sizeof hdr);
+    memset(key, 0, sizeof key);
+    memset(master, 0, sizeof master);
+    memset(ikm, 0, sizeof ikm);
+    memset(ss_ec, 0, sizeof ss_ec);
+    memset(ss_kem, 0, sizeof ss_kem);
+
+    {
+        int r = read_full(in_fd, fixed, sizeof fixed);
+        if (r == 1) { set_err(err_out, err_n, "empty input (not a v2 envelope)"); return -1; }
+        if (r != 0) { set_err(err_out, err_n, "truncated v2 header"); return -1; }
+    }
+    if (fixed[0] != 'A' || fixed[1] != 'S') {
+        set_err(err_out, err_n, "not a v2 envelope (bad magic; legacy text? use decrypt)");
+        return -1;
+    }
+    if (fixed[2] != (uint8_t)SG2_VERSION) {
+        set_err(err_out, err_n, "unsupported envelope version (legacy v0/v0.1? use decrypt)");
+        return -1;
+    }
+    if (fixed[3] != (uint8_t)SG2_SUITE_XCHACHA_POLY1305) {
+        set_err(err_out, err_n, "unsupported v2 suite");
+        return -1;
+    }
+    mode = fixed[4];
+    flags = fixed[5];
+    if (mode != SG2_MODE_SEED && mode != SG2_MODE_RECIPIENT) {
+        set_err(err_out, err_n, "unsupported v2 mode");
+        return -1;
+    }
+    if ((flags & (uint8_t)~SG2_FLAG_SIGNED) != 0u) {
+        set_err(err_out, err_n, "unsupported v2 flags");
+        return -1;
+    }
+    if (get_u32le(fixed + 6) != SG2_CHUNK_SIZE || get_u32le(fixed + 10) != 0u) {
+        set_err(err_out, err_n, "invalid v2 header (chunk size/reserved)");
+        return -1;
+    }
+    signed_env = (flags & SG2_FLAG_SIGNED) != 0u;
+    if (signed_env && mode != SG2_MODE_RECIPIENT) {
+        set_err(err_out, err_n, "signed flag invalid in seed mode");
+        return -1;
+    }
+    if (signed_env && !opt->expected_signer) {
+        set_err(err_out, err_n, "signed envelope requires the signer public key");
+        return -1;
+    }
+    memcpy(hdr, fixed, sizeof fixed);
+
+    if (mode == SG2_MODE_SEED) {
+        uint64_t m;
+        uint32_t t, p;
+        hdrlen = SG2_SEED_HDR_SIZE;
+        if (read_full(in_fd, hdr + sizeof fixed, hdrlen - sizeof fixed) != 0) {
+            set_err(err_out, err_n, "truncated v2 header");
+            return -1;
+        }
+        m = get_u64le(hdr + SEED_OFF_M);
+        t = get_u32le(hdr + SEED_OFF_T);
+        p = get_u32le(hdr + SEED_OFF_P);
+        if (!valid_argon_params(m, t, p)) {
+            set_err(err_out, err_n, "invalid Argon2id parameters in header");
+            return -1;
+        }
+        if (!opt->passphrase ||
+            opt->passphrase_len < SG2_PASSPHRASE_MIN ||
+            opt->passphrase_len > SG2_PASSPHRASE_MAX) {
+            set_err(err_out, err_n, "passphrase must be 16-256 bytes");
+            return -1;
+        }
+        work_bytes = (size_t)m * 1024u;
+        work = malloc(work_bytes);
+        if (!work) { set_err(err_out, err_n, "out of memory for Argon2id"); return -1; }
+        if (sg_argon2id(master, sizeof master, opt->passphrase, opt->passphrase_len,
+                        hdr + SEED_OFF_SALT, SG2_SALT_SIZE,
+                        t, (uint32_t)m, p, work, work_bytes) != 0) {
+            set_err(err_out, err_n, "Argon2id failed");
+            goto cleanup;
+        }
+        wipe(work, work_bytes);
+        free(work); work = NULL;
+        if (sg_hkdf_sha512(hdr, hdrlen, master, sizeof master,
+                           HKDF_INFO_SEED, sizeof(HKDF_INFO_SEED) - 1u,
+                           key, sizeof key) != 0) {
+            set_err(err_out, err_n, "HKDF failed");
+            goto cleanup;
+        }
+        wipe(master, sizeof master);
+    } else {
+        hdrlen = SG2_RECIPIENT_HDR_SIZE;
+        if (read_full(in_fd, hdr + sizeof fixed, hdrlen - sizeof fixed) != 0) {
+            set_err(err_out, err_n, "truncated v2 header");
+            return -1;
+        }
+        if (!opt->recipient_sk) {
+            set_err(err_out, err_n, "recipient private key required to open this envelope");
+            return -1;
+        }
+        if (sg_x25519_shared(ss_ec, opt->recipient_sk->x_secret, hdr + RECIP_OFF_EPK) != 0) {
+            set_err(err_out, err_n, "invalid ephemeral X25519 key in envelope");
+            goto cleanup;
+        }
+        if (sg_mlkem768_decaps(ss_kem, hdr + RECIP_OFF_CTKEM, opt->recipient_sk->mlkem_dk) != 0) {
+            set_err(err_out, err_n, "ML-KEM decapsulation failed");
+            goto cleanup;
+        }
+        memcpy(ikm, ss_ec, 32);
+        memcpy(ikm + 32, ss_kem, 32);
+        if (sg_hkdf_sha512(hdr, hdrlen, ikm, sizeof ikm,
+                           HKDF_INFO_RECIP, sizeof(HKDF_INFO_RECIP) - 1u,
+                           key, sizeof key) != 0) {
+            set_err(err_out, err_n, "HKDF failed");
+            goto cleanup;
+        }
+        wipe(ss_ec, sizeof ss_ec);
+        wipe(ss_kem, sizeof ss_kem);
+        wipe(ikm, sizeof ikm);
+    }
+
+    if (opt->expected_signer && !signed_env) {
+        set_err(err_out, err_n, "signature required but envelope is not signed");
+        goto cleanup;
+    }
+    if (signed_env) sig_hash_begin(&sh, hdr, hdrlen);
+
+    inbuf = malloc(SG2_CHUNK_SIZE);
+    outbuf = malloc(SG2_CHUNK_SIZE);
+    if (!inbuf || !outbuf) {
+        set_err(err_out, err_n, "out of memory for chunk buffers");
+        goto cleanup;
+    }
+
+    for (idx = 0;; idx++) {
+        uint32_t ct_len;
+        int final;
+        uint8_t nonce[24], aad[SG2_RECIPIENT_HDR_SIZE + 9u];
+        size_t aadlen;
+
+        if (idx > 0xffffffffULL) {
+            set_err(err_out, err_n, "too many chunks");
+            goto cleanup;
+        }
+        {
+            int r = read_full(in_fd, rec, sizeof rec);
+            if (r == 1) { set_err(err_out, err_n, "truncated envelope (missing chunk)"); goto cleanup; }
+            if (r != 0) { set_err(err_out, err_n, "truncated chunk length"); goto cleanup; }
+        }
+        sig_hash_update(&sh, rec, sizeof rec);
+        ct_len = get_u32le(rec);
+        if (ct_len > SG2_CHUNK_SIZE) {
+            set_err(err_out, err_n, "invalid chunk length");
+            goto cleanup;
+        }
+        final = ct_len < SG2_CHUNK_SIZE;
+        if (ct_len > 0 && read_full(in_fd, inbuf, ct_len) != 0) {
+            set_err(err_out, err_n, "truncated chunk ciphertext");
+            goto cleanup;
+        }
+        if (read_full(in_fd, tag, sizeof tag) != 0) {
+            set_err(err_out, err_n, "truncated chunk tag");
+            goto cleanup;
+        }
+        sig_hash_update(&sh, inbuf, ct_len);
+        sig_hash_update(&sh, tag, sizeof tag);
+        make_chunk_nonce(nonce, idx, final);
+        aadlen = make_chunk_aad(aad, hdr, hdrlen, idx, final);
+        if (sg_xchacha20_poly1305_open(key, nonce, aad, aadlen,
+                                       inbuf, ct_len, tag, outbuf) != 0) {
+            set_err(err_out, err_n, "authentication failed (wrong key, corrupted or truncated envelope)");
+            goto cleanup;
+        }
+        if (ct_len > 0 && write_full(out_fd, outbuf, ct_len) != 0) {
+            set_err(err_out, err_n, "output write failed");
+            goto cleanup;
+        }
+        wipe(outbuf, ct_len);
+        if (final) break;
+    }
+
+    if (signed_env) {
+        uint8_t trailer[SG2_SIG_TRAILER_SIZE], digest[64];
+        int vr;
+        if (read_full(in_fd, trailer, sizeof trailer) != 0) {
+            set_err(err_out, err_n, "truncated signature trailer");
+            goto cleanup;
+        }
+        if (expect_eof(in_fd) != 0) {
+            set_err(err_out, err_n, "trailing data after signature trailer");
+            goto cleanup;
+        }
+        if (trailer[0] != (uint8_t)SG2_SIG_MAGIC0 ||
+            trailer[1] != (uint8_t)SG2_SIG_MAGIC1 ||
+            trailer[2] != (uint8_t)SG2_SIG_MAGIC2 ||
+            trailer[3] != (uint8_t)SG2_SIG_MAGIC3 ||
+            trailer[4] != 1u || trailer[5] != (uint8_t)SG2_SIG_ALG_ED25519) {
+            set_err(err_out, err_n, "malformed signature trailer");
+            goto cleanup;
+        }
+        sg_sha512_final(&sh.ctx, digest);
+        sh.active = 0;
+        vr = sg_ed25519_verify(trailer + 38, digest, sizeof digest, trailer + 6);
+        wipe(digest, sizeof digest);
+        if (vr != 1) {
+            set_err(err_out, err_n, "sender signature invalid");
+            goto cleanup;
+        }
+        if (opt->expected_signer) {
+            if (sg_ct_equal(trailer + 6, opt->expected_signer, 32) != 0) {
+                set_err(err_out, err_n, "sender signature does not match expected public key");
+                goto cleanup;
+            }
+        }
+    } else {
+        if (expect_eof(in_fd) != 0) {
+            set_err(err_out, err_n, "trailing data after final chunk");
+            goto cleanup;
+        }
+    }
+    rc = 0;
+
+cleanup:
+    if (work) { wipe(work, work_bytes); free(work); }
+    if (inbuf) { wipe(inbuf, SG2_CHUNK_SIZE); free(inbuf); }
+    if (outbuf) { wipe(outbuf, SG2_CHUNK_SIZE); free(outbuf); }
+    wipe(key, sizeof key);
+    wipe(master, sizeof master);
+    wipe(ikm, sizeof ikm);
+    wipe(ss_ec, sizeof ss_ec);
+    wipe(ss_kem, sizeof ss_kem);
+    wipe(&sh, sizeof sh);
+    return rc;
+}

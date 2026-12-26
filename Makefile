@@ -7,7 +7,7 @@ DATADIR ?= $(PREFIX)/share
 APPDIR ?= $(DATADIR)/applications
 ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/apps
 
-VERSION := 0.3.1
+VERSION := 0.4.0
 
 WARN := -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes \
         -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wwrite-strings -Wundef
@@ -24,6 +24,12 @@ ENGINE_HDR := src/core.h src/codec.h src/engine.h
 MESSAGE_SRC := src/message.c
 MESSAGE_HDR := src/message.h
 
+# From-scratch cryptographic primitives + v2 envelope (no external crypto libs).
+CRYPTO_SRC := src/sha2.c src/keccak.c src/chacha.c src/blake2b.c src/argon2.c \
+              src/curve25519.c src/mlkem.c src/sigil2.c
+CRYPTO_HDR := src/sha2.h src/keccak.h src/chacha.h src/blake2b.h src/argon2.h \
+              src/curve25519.h src/mlkem.h src/sigil2.h
+
 ifeq ($(HAVE_GTK3),1)
 all: atlas-sigil atlas-sigil-gui
 INSTALL_GUI_DEPS := atlas-sigil-gui
@@ -32,8 +38,8 @@ all: atlas-sigil
 INSTALL_GUI_DEPS :=
 endif
 
-atlas-sigil: src/main.c $(ENGINE_SRC) $(ENGINE_HDR)
-	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c $(ENGINE_SRC) $(LDFLAGS)
+atlas-sigil: src/main.c $(ENGINE_SRC) $(ENGINE_HDR) $(CRYPTO_SRC) $(CRYPTO_HDR)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c $(ENGINE_SRC) $(CRYPTO_SRC) $(LDFLAGS)
 
 atlas-sigil-gui: src/gui.c $(MESSAGE_SRC) $(ENGINE_SRC) $(MESSAGE_HDR) $(ENGINE_HDR)
 ifeq ($(HAVE_GTK3),1)
@@ -77,9 +83,12 @@ tests/test_mlkem: tests/test_mlkem.c src/mlkem.c src/mlkem.h src/keccak.c src/ke
 tests/test_curve: tests/test_curve.c src/curve25519.c src/curve25519.h src/sha2.c src/sha2.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_curve.c src/curve25519.c src/sha2.c $(LDFLAGS)
 
+tests/test_sigil2: tests/test_sigil2.c $(CRYPTO_SRC) $(CRYPTO_HDR)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_sigil2.c $(CRYPTO_SRC) $(LDFLAGS)
+
 test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message \
       tests/test_sha2 tests/test_keccak tests/test_chacha tests/test_blake2b tests/test_argon2 \
-      tests/test_mlkem tests/test_curve
+      tests/test_mlkem tests/test_curve tests/test_sigil2
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
@@ -91,8 +100,10 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 	./tests/test_argon2
 	./tests/test_mlkem
 	./tests/test_curve
+	./tests/test_sigil2
 	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
+	./tests/test_v2_cli.sh ./atlas-sigil
 	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \
 	else echo "atlas-sigil GUI argument tests: skipped (GUI not built)"; fi
 

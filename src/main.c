@@ -1,6 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #include "codec.h"
 #include "engine.h"
+#include "sigil2.h"
+#include "sha2.h"
+#include "keccak.h"
+#include "blake2b.h"
+#include "chacha.h"
+#include "curve25519.h"
+#include "mlkem.h"
+#include "argon2.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,7 +24,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.3.1"
+#define SIGIL_VERSION "0.4.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -30,6 +38,23 @@ static void print_usage(FILE *out) {
             "Usage:\n"
             "  atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]\n"
             "  atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]\n"
+            "      Legacy v0/v0.1 text envelopes (pair-encoded, 8-32 char seed).\n"
+            "  atlas-sigil keygen --out PRIVATE --pub PUBLIC\n"
+            "      Generate a recipient identity (Ed25519 + X25519 + ML-KEM-768).\n"
+            "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE])\n"
+            "                   [--in FILE] [--out FILE]\n"
+            "      Write a v2 binary envelope (passphrase/Argon2id or recipient/hybrid).\n"
+            "      Optional: --argon2-mem KiB (default 65536), --argon2-time N (3),\n"
+            "      --argon2-lanes N (1).\n"
+            "  atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER])\n"
+            "                   [--in FILE] [--out FILE]\n"
+            "      Verify and decrypt a v2 binary envelope.\n"
+            "  atlas-sigil sign --key PRIVATE [--in FILE] [--out FILE]\n"
+            "      Detached Ed25519 signature file for a message.\n"
+            "  atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]\n"
+            "      Verify a detached signature (exit 0 valid, 1 invalid).\n"
+            "  atlas-sigil hash [--in FILE]    SHA-256, SHA3-256, SHA-512, BLAKE2b-512\n"
+            "  atlas-sigil bench               Measure primitives and Argon2id default\n"
             "  atlas-sigil --status [--json]   Publish status and print it\n"
             "  atlas-sigil --version           Print version\n"
             "  atlas-sigil --help              Show this help\n"
@@ -37,12 +62,14 @@ static void print_usage(FILE *out) {
             "  --in -  (or omitted)  read stdin\n"
             "  --out - (or omitted)  write stdout\n"
             "\n"
-            "Seed file contains 8-32 characters from the 84-character seed alphabet;\n"
-            "one trailing newline is ignored. Ciphertext is text: two characters from\n"
-            "A-Z a-z 0-9 per byte. Decryption writes plaintext only after the\n"
-            "authentication tag verifies.\n"
+            "Encrypt/decrypt keep the legacy text format (two characters A-Z a-z 0-9\n"
+            "per byte, seed alphabet, 8-32 chars).  keygen/seal/open/sign/verify use\n"
+            "the v2 binary envelope (format 0x02): Argon2id (v2 passphrase >= 16 bytes)\n"
+            "or hybrid X25519 + ML-KEM-768, HKDF-SHA512, 1 MiB XChaCha20-Poly1305 chunks.\n"
+            "Private keys are written atomically with mode 0600 and never printed.\n"
             "\n"
-            "Prototype only: not audited and not for real secrets.\n",
+            "Experimental: standards implemented from scratch, not audited, not for\n"
+            "real secrets yet.\n",
             SIGIL_VERSION);
 }
 
@@ -52,7 +79,8 @@ static int build_status_json(char *buf, size_t n) {
                      "{\"node\":\"%s\",\"contract\":%d,"
                      "\"version\":\"%s\",\"present\":true,"
                      "\"updated\":%lld,"
-                     "\"stage\":\"prototype\",\"cipher\":\"%s\"}",
+                     "\"stage\":\"prototype\",\"cipher\":\"%s\","
+                     "\"envelope\":\"constellation-0x02\"}",
                      SIGIL_NODE, SIGIL_CONTRACT, SIGIL_VERSION, now, SIGIL_CIPHER);
     return (r >= 0 && (size_t)r < n) ? 0 : -1;
 }
@@ -664,6 +692,784 @@ done_seed:
     return rc;
 }
 
+/* ---------- v2 CLI (keygen / seal / open / sign / verify / hash / bench) ---------- */
+
+static int read_small_file(const char *what, const char *path, uint8_t *buf,
+                           size_t cap, size_t *len_out) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "atlas-sigil: cannot open %s: %s\n", what, strerror(errno));
+        return -1;
+    }
+    size_t got = 0;
+    int rc = 0;
+    while (got < cap) {
+        ssize_t r = read_some(fd, buf + got, cap - got);
+        if (r < 0) {
+            fprintf(stderr, "atlas-sigil: cannot read %s: %s\n", what, strerror(errno));
+            rc = -1;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    if (rc == 0) {
+        uint8_t extra;
+        ssize_t r = read_some(fd, &extra, 1);
+        if (r > 0) {
+            fprintf(stderr, "atlas-sigil: %s is malformed (too large)\n", what);
+            rc = -1;
+        } else if (r < 0) {
+            fprintf(stderr, "atlas-sigil: cannot read %s: %s\n", what, strerror(errno));
+            rc = -1;
+        }
+    }
+    if (close(fd) != 0 && rc == 0) {
+        fprintf(stderr, "atlas-sigil: cannot close %s: %s\n", what, strerror(errno));
+        rc = -1;
+    }
+    if (rc == 0) *len_out = got;
+    return rc;
+}
+
+static int load_secret_id(const char *what, const char *path, sg2_secret_id *sec) {
+    uint8_t buf[SG2_ID_SECRET_SIZE];
+    size_t len = 0;
+    int rc = read_small_file(what, path, buf, sizeof buf, &len);
+    if (rc == 0 && sg2_secret_id_decode(sec, buf, len) != 0) {
+        fprintf(stderr, "atlas-sigil: %s is not a valid private key file\n", what);
+        rc = -1;
+    }
+    sigil_wipe(buf, sizeof buf);
+    return rc;
+}
+
+static int load_public_id(const char *what, const char *path, sg2_public_id *pub) {
+    uint8_t buf[SG2_ID_PUBLIC_SIZE];
+    size_t len = 0;
+    int rc = read_small_file(what, path, buf, sizeof buf, &len);
+    if (rc == 0 && sg2_public_id_decode(pub, buf, len) != 0) {
+        fprintf(stderr, "atlas-sigil: %s is not a valid public identity file\n", what);
+        rc = -1;
+    }
+    return rc;
+}
+
+/* v2 passphrase file: 16-256 bytes, one trailing newline (and CR) ignored. */
+static int read_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX],
+                                size_t *len_out) {
+    uint8_t buf[SG2_PASSPHRASE_MAX + 2];
+    size_t got = 0;
+    int rc = read_small_file("passphrase file", path, buf, sizeof buf, &got);
+    if (rc != 0) {
+        sigil_wipe(buf, sizeof buf);
+        return -1;
+    }
+    if (got > 0 && buf[got - 1] == '\n') {
+        got--;
+        if (got > 0 && buf[got - 1] == '\r') got--;
+    }
+    if (got < SG2_PASSPHRASE_MIN || got > SG2_PASSPHRASE_MAX) {
+        fprintf(stderr, "atlas-sigil: v2 passphrase must be 16-256 bytes\n");
+        sigil_wipe(buf, sizeof buf);
+        return -1;
+    }
+    for (size_t i = 0; i < got; i++) {
+        if (buf[i] == 0) {
+            fprintf(stderr, "atlas-sigil: passphrase contains a NUL byte\n");
+            sigil_wipe(buf, sizeof buf);
+            return -1;
+        }
+    }
+    memcpy(out, buf, got);
+    sigil_wipe(buf, sizeof buf);
+    *len_out = got;
+    return 0;
+}
+
+static int parse_u32_opt(const char *s, uint32_t *out) {
+    char *end = NULL;
+    unsigned long v;
+    if (!s || !*s) return -1;
+    errno = 0;
+    v = strtoul(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v > 0xffffffffUL) return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
+/* ---- keygen ---- */
+static int cmd_keygen(int argc, char **argv) {
+    const char *out_path = NULL, *pub_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        const char **slot = NULL;
+        if (strcmp(argv[i], "--out") == 0) slot = &out_path;
+        else if (strcmp(argv[i], "--pub") == 0) slot = &pub_path;
+        else {
+            fprintf(stderr, "atlas-sigil: unknown keygen option '%s'\n", argv[i]);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", argv[i]);
+            return 2;
+        }
+        *slot = argv[++i];
+    }
+    if (!out_path || !pub_path) {
+        fprintf(stderr, "atlas-sigil: keygen needs --out PRIVATE and --pub PUBLIC\n");
+        return 2;
+    }
+    if (strcmp(out_path, "-") == 0 || strcmp(pub_path, "-") == 0) {
+        fprintf(stderr, "atlas-sigil: keygen writes key files, not stdout\n");
+        return 2;
+    }
+    if (strcmp(out_path, pub_path) == 0) {
+        fprintf(stderr, "atlas-sigil: --out and --pub must be different files\n");
+        return 2;
+    }
+    uint8_t rnd[SG2_ID_RANDOM_SIZE], sec_buf[SG2_ID_SECRET_SIZE], pub_buf[SG2_ID_PUBLIC_SIZE];
+    sg2_secret_id sec;
+    sg2_public_id pub;
+    sigil_output so, po;
+    int rc = 1;
+    memset(&sec, 0, sizeof sec);
+    memset(&pub, 0, sizeof pub);
+    if (sigil_random_bytes(rnd, sizeof rnd) != 0) {
+        fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
+        goto done;
+    }
+    if (sg2_id_generate(&sec, &pub, rnd) != 0) {
+        fprintf(stderr, "atlas-sigil: key generation failed\n");
+        goto done;
+    }
+    sigil_wipe(rnd, sizeof rnd);
+    sg2_secret_id_encode(sec_buf, &sec);
+    sg2_public_id_encode(pub_buf, &pub);
+    if (output_open(&so, out_path, 0) != 0) goto done;
+    if (output_open(&po, pub_path, 0) != 0) {
+        output_abort(&so);
+        goto done;
+    }
+    if (write_all(so.fd, sec_buf, sizeof sec_buf) != 0 ||
+        write_all(po.fd, pub_buf, sizeof pub_buf) != 0) {
+        fprintf(stderr, "atlas-sigil: cannot write key files: %s\n", strerror(errno));
+        output_abort(&so);
+        output_abort(&po);
+        goto done;
+    }
+    if (output_commit(&po) != 0) {
+        output_abort(&so);
+        goto done;
+    }
+    if (output_commit(&so) != 0) {
+        (void)unlink(pub_path);
+        goto done;
+    }
+    printf("keygen: wrote private key and public identity\n");
+    rc = 0;
+done:
+    sigil_wipe(rnd, sizeof rnd);
+    sigil_wipe(sec_buf, sizeof sec_buf);
+    sigil_wipe(&sec, sizeof sec);
+    return rc;
+}
+
+/* ---- seal ---- */
+static int cmd_seal(int argc, char **argv) {
+    const char *seed_file = NULL, *pub_path = NULL, *sign_key = NULL;
+    const char *in_path = NULL, *out_path = NULL;
+    int have_m = 0, have_t = 0, have_p = 0;
+    uint32_t m_val = 0, t_val = 0, p_val = 0;
+    for (int i = 0; i < argc; i++) {
+        const char *arg = argv[i];
+        const char **slot = NULL;
+        if (strcmp(arg, "--seed-file") == 0) slot = &seed_file;
+        else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
+        else if (strcmp(arg, "--sign-key") == 0) slot = &sign_key;
+        else if (strcmp(arg, "--in") == 0) slot = &in_path;
+        else if (strcmp(arg, "--out") == 0) slot = &out_path;
+        else if (strcmp(arg, "--argon2-mem") == 0 || strcmp(arg, "--argon2-time") == 0 ||
+                 strcmp(arg, "--argon2-lanes") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+                return 2;
+            }
+            uint32_t v;
+            if (parse_u32_opt(argv[++i], &v) != 0) {
+                fprintf(stderr, "atlas-sigil: invalid number for %s\n", arg);
+                return 2;
+            }
+            if (strcmp(arg, "--argon2-mem") == 0) { have_m = 1; m_val = v; }
+            else if (strcmp(arg, "--argon2-time") == 0) { have_t = 1; t_val = v; }
+            else { have_p = 1; p_val = v; }
+            continue;
+        } else {
+            fprintf(stderr, "atlas-sigil: unknown seal option '%s'\n", arg);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+            return 2;
+        }
+        *slot = argv[++i];
+    }
+    if ((seed_file != NULL) == (pub_path != NULL)) {
+        fprintf(stderr, "atlas-sigil: seal needs exactly one of --seed-file or --pub\n");
+        return 2;
+    }
+    if (seed_file && sign_key) {
+        fprintf(stderr, "atlas-sigil: --sign-key requires --pub (recipient mode)\n");
+        return 2;
+    }
+    if (pub_path && (have_m || have_t || have_p)) {
+        fprintf(stderr, "atlas-sigil: --argon2-* options only apply to --seed-file\n");
+        return 2;
+    }
+
+    uint8_t pass[SG2_PASSPHRASE_MAX];
+    size_t pass_len = 0;
+    sg2_secret_id signer;
+    sg2_public_id recip;
+    sg2_options opt;
+    uint8_t rnd[64];
+    size_t rnd_len = 0;
+    int in_fd = -1, rc = 1;
+    int have_out = 0;
+    sigil_output out;
+    char err[160];
+    memset(&signer, 0, sizeof signer);
+    memset(&recip, 0, sizeof recip);
+    sg2_options_init(&opt);
+
+    if (seed_file) {
+        if (read_passphrase_file(seed_file, pass, &pass_len) != 0) goto cleanup;
+        opt.mode = SG2_MODE_SEED;
+        opt.passphrase = pass;
+        opt.passphrase_len = pass_len;
+        if (have_m) opt.argon_m_kib = m_val;
+        if (have_t) opt.argon_t = t_val;
+        if (have_p) opt.argon_p = p_val;
+        rnd_len = SG2_SALT_SIZE;
+    } else {
+        if (load_public_id("recipient public key", pub_path, &recip) != 0) goto cleanup;
+        opt.mode = SG2_MODE_RECIPIENT;
+        opt.recipient = &recip;
+        if (sign_key) {
+            if (load_secret_id("signing key", sign_key, &signer) != 0) goto cleanup;
+            opt.sign_seed = signer.ed_seed;
+        }
+        rnd_len = 64;
+    }
+    if (sigil_random_bytes(rnd, rnd_len) != 0) {
+        fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
+        goto cleanup;
+    }
+    in_fd = input_open(in_path);
+    if (in_fd < 0) goto cleanup;
+    if (output_open(&out, out_path, 0) != 0) goto cleanup;
+    have_out = 1;
+    err[0] = '\0';
+    if (sg2_seal_fd(in_fd, out.fd, &opt, rnd, rnd_len, err, sizeof err) != 0) {
+        fprintf(stderr, "atlas-sigil: seal failed: %s\n", err[0] ? err : "I/O error");
+        output_abort(&out);
+        have_out = 0;
+        goto cleanup;
+    }
+    if (output_commit(&out) != 0) {
+        have_out = 0;
+        goto cleanup;
+    }
+    have_out = 0;
+    rc = 0;
+cleanup:
+    if (have_out) output_abort(&out);
+    if (in_fd >= 0) input_close(in_fd);
+    sigil_wipe(pass, sizeof pass);
+    sigil_wipe(&signer, sizeof signer);
+    sigil_wipe(rnd, sizeof rnd);
+    return rc;
+}
+
+/* ---- open ---- */
+static int cmd_open(int argc, char **argv) {
+    const char *seed_file = NULL, *key_path = NULL, *pub_path = NULL;
+    const char *in_path = NULL, *out_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        const char *arg = argv[i];
+        const char **slot = NULL;
+        if (strcmp(arg, "--seed-file") == 0) slot = &seed_file;
+        else if (strcmp(arg, "--key") == 0) slot = &key_path;
+        else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
+        else if (strcmp(arg, "--in") == 0) slot = &in_path;
+        else if (strcmp(arg, "--out") == 0) slot = &out_path;
+        else {
+            fprintf(stderr, "atlas-sigil: unknown open option '%s'\n", arg);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+            return 2;
+        }
+        *slot = argv[++i];
+    }
+    if ((seed_file != NULL) == (key_path != NULL)) {
+        fprintf(stderr, "atlas-sigil: open needs exactly one of --seed-file or --key\n");
+        return 2;
+    }
+    if (seed_file && pub_path) {
+        fprintf(stderr, "atlas-sigil: --pub is only valid with --key\n");
+        return 2;
+    }
+
+    uint8_t pass[SG2_PASSPHRASE_MAX];
+    size_t pass_len = 0;
+    sg2_secret_id sec;
+    sg2_public_id signer_pub;
+    sg2_options opt;
+    int in_fd = -1, rc = 1, have_out = 0;
+    sigil_output out;
+    char err[160];
+    memset(&sec, 0, sizeof sec);
+    memset(&signer_pub, 0, sizeof signer_pub);
+    sg2_options_init(&opt);
+
+    if (seed_file) {
+        if (read_passphrase_file(seed_file, pass, &pass_len) != 0) goto cleanup;
+        opt.mode = SG2_MODE_SEED;
+        opt.passphrase = pass;
+        opt.passphrase_len = pass_len;
+    } else {
+        if (load_secret_id("recipient private key", key_path, &sec) != 0) goto cleanup;
+        opt.mode = SG2_MODE_RECIPIENT;
+        opt.recipient_sk = &sec;
+        if (pub_path) {
+            if (load_public_id("expected signer public key", pub_path, &signer_pub) != 0) goto cleanup;
+            opt.expected_signer = signer_pub.ed_pub;
+        }
+    }
+    in_fd = input_open(in_path);
+    if (in_fd < 0) goto cleanup;
+    /* Always stage plaintext in a temporary file: nothing is released until
+     * every chunk and the optional sender signature verify. */
+    if (output_open(&out, out_path, 1) != 0) goto cleanup;
+    have_out = 1;
+    err[0] = '\0';
+    if (sg2_open_fd(in_fd, out.fd, &opt, err, sizeof err) != 0) {
+        fprintf(stderr, "atlas-sigil: open failed: %s\n", err[0] ? err : "I/O error");
+        output_abort(&out);
+        have_out = 0;
+        goto cleanup;
+    }
+    if (output_commit(&out) != 0) {
+        have_out = 0;
+        goto cleanup;
+    }
+    have_out = 0;
+    rc = 0;
+cleanup:
+    if (have_out) output_abort(&out);
+    if (in_fd >= 0) input_close(in_fd);
+    sigil_wipe(pass, sizeof pass);
+    sigil_wipe(&sec, sizeof sec);
+    return rc;
+}
+
+/* ---- sign / verify ---- */
+static int hash_stream_domain(int fd, uint8_t digest[64]) {
+    sg_sha512_ctx ctx;
+    uint8_t buf[8192];
+    sg_sha512_init(&ctx);
+    sg_sha512_update(&ctx, SG2_SIG_DOMAIN, sizeof(SG2_SIG_DOMAIN) - 1u);
+    for (;;) {
+        ssize_t r = read_some(fd, buf, sizeof buf);
+        if (r < 0) {
+            fprintf(stderr, "atlas-sigil: input read failed: %s\n", strerror(errno));
+            sigil_wipe(buf, sizeof buf);
+            return -1;
+        }
+        if (r == 0) break;
+        sg_sha512_update(&ctx, buf, (size_t)r);
+    }
+    sg_sha512_final(&ctx, digest);
+    sigil_wipe(buf, sizeof buf);
+    return 0;
+}
+
+static int cmd_sign(int argc, char **argv) {
+    const char *key_path = NULL, *in_path = NULL, *out_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        const char *arg = argv[i];
+        const char **slot = NULL;
+        if (strcmp(arg, "--key") == 0) slot = &key_path;
+        else if (strcmp(arg, "--in") == 0) slot = &in_path;
+        else if (strcmp(arg, "--out") == 0) slot = &out_path;
+        else {
+            fprintf(stderr, "atlas-sigil: unknown sign option '%s'\n", arg);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+            return 2;
+        }
+        *slot = argv[++i];
+    }
+    if (!key_path) {
+        fprintf(stderr, "atlas-sigil: sign needs --key PRIVATE\n");
+        return 2;
+    }
+    sg2_secret_id sec;
+    uint8_t digest[64], sig[64], pk[32], sigfile[SG2_DETACHED_SIG_SIZE];
+    int in_fd = -1, rc = 1, have_out = 0;
+    sigil_output out;
+    memset(&sec, 0, sizeof sec);
+    if (load_secret_id("signing key", key_path, &sec) != 0) goto cleanup;
+    in_fd = input_open(in_path);
+    if (in_fd < 0) goto cleanup;
+    if (hash_stream_domain(in_fd, digest) != 0) goto cleanup;
+    if (sg_ed25519_sign(sig, digest, sizeof digest, sec.ed_seed) != 0) {
+        fprintf(stderr, "atlas-sigil: signing failed\n");
+        goto cleanup;
+    }
+    sg_ed25519_public_key(pk, sec.ed_seed);
+    sigfile[0] = (uint8_t)SG2_DETACHED_SIG_MAGIC0;
+    sigfile[1] = (uint8_t)SG2_DETACHED_SIG_MAGIC1;
+    sigfile[2] = (uint8_t)SG2_DETACHED_SIG_MAGIC2;
+    sigfile[3] = (uint8_t)SG2_DETACHED_SIG_MAGIC3;
+    sigfile[4] = 1u;
+    sigfile[5] = (uint8_t)SG2_SIG_ALG_ED25519;
+    memcpy(sigfile + 6, pk, 32);
+    memcpy(sigfile + 38, sig, 64);
+    if (output_open(&out, out_path, 0) != 0) goto cleanup;
+    have_out = 1;
+    if (write_all(out.fd, sigfile, sizeof sigfile) != 0) {
+        fprintf(stderr, "atlas-sigil: output write failed: %s\n", strerror(errno));
+        output_abort(&out);
+        have_out = 0;
+        goto cleanup;
+    }
+    if (output_commit(&out) != 0) {
+        have_out = 0;
+        goto cleanup;
+    }
+    have_out = 0;
+    rc = 0;
+cleanup:
+    if (have_out) output_abort(&out);
+    if (in_fd >= 0) input_close(in_fd);
+    sigil_wipe(&sec, sizeof sec);
+    sigil_wipe(digest, sizeof digest);
+    sigil_wipe(sig, sizeof sig);
+    return rc;
+}
+
+static int cmd_verify(int argc, char **argv) {
+    const char *pub_path = NULL, *sig_path = NULL, *in_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        const char *arg = argv[i];
+        const char **slot = NULL;
+        if (strcmp(arg, "--pub") == 0) slot = &pub_path;
+        else if (strcmp(arg, "--sig") == 0) slot = &sig_path;
+        else if (strcmp(arg, "--in") == 0) slot = &in_path;
+        else {
+            fprintf(stderr, "atlas-sigil: unknown verify option '%s'\n", arg);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+            return 2;
+        }
+        *slot = argv[++i];
+    }
+    if (!pub_path || !sig_path) {
+        fprintf(stderr, "atlas-sigil: verify needs --pub PUBLIC and --sig SIG\n");
+        return 2;
+    }
+    sg2_public_id pub;
+    uint8_t sigfile[SG2_DETACHED_SIG_SIZE], digest[64];
+    size_t sig_len = 0;
+    int in_fd = -1, rc = 1;
+    if (load_public_id("public key", pub_path, &pub) != 0) return 1;
+    if (read_small_file("signature file", sig_path, sigfile, sizeof sigfile, &sig_len) != 0)
+        return 1;
+    if (sig_len != SG2_DETACHED_SIG_SIZE ||
+        sigfile[0] != (uint8_t)SG2_DETACHED_SIG_MAGIC0 ||
+        sigfile[1] != (uint8_t)SG2_DETACHED_SIG_MAGIC1 ||
+        sigfile[2] != (uint8_t)SG2_DETACHED_SIG_MAGIC2 ||
+        sigfile[3] != (uint8_t)SG2_DETACHED_SIG_MAGIC3 ||
+        sigfile[4] != 1u || sigfile[5] != (uint8_t)SG2_SIG_ALG_ED25519) {
+        fprintf(stderr, "atlas-sigil: malformed signature file\n");
+        return 1;
+    }
+    if (sg_ct_equal(sigfile + 6, pub.ed_pub, 32) != 0) {
+        fprintf(stderr, "atlas-sigil: signature was made by a different key\n");
+        return 1;
+    }
+    in_fd = input_open(in_path);
+    if (in_fd < 0) return 1;
+    if (hash_stream_domain(in_fd, digest) == 0) {
+        if (sg_ed25519_verify(sigfile + 38, digest, sizeof digest, pub.ed_pub) == 1) {
+            printf("signature valid\n");
+            rc = 0;
+        } else {
+            fprintf(stderr, "atlas-sigil: signature invalid\n");
+        }
+    }
+    input_close(in_fd);
+    return rc;
+}
+
+/* ---- hash ---- */
+static void print_hex_line(const char *label, const uint8_t *d, size_t n) {
+    printf("%-12s ", label);
+    for (size_t i = 0; i < n; i++) printf("%02x", d[i]);
+    printf("\n");
+}
+
+static int cmd_hash(int argc, char **argv) {
+    const char *in_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--in") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "atlas-sigil: --in needs a value\n");
+                return 2;
+            }
+            in_path = argv[++i];
+        } else {
+            fprintf(stderr, "atlas-sigil: unknown hash option '%s'\n", argv[i]);
+            return 2;
+        }
+    }
+    int in_fd = input_open(in_path);
+    if (in_fd < 0) return 1;
+    sg_sha256_ctx s256;
+    sg_sha512_ctx s512;
+    sg_keccak k3;
+    sg_blake2b_ctx b2;
+    uint8_t buf[8192], d256[32], d3[32], d512[64], db2[64];
+    sg_sha256_init(&s256);
+    sg_sha512_init(&s512);
+    sg_keccak_init(&k3, SG_SHA3_256_RATE);
+    if (sg_blake2b_init(&b2, 64, NULL, 0) != 0) {
+        fprintf(stderr, "atlas-sigil: hash init failed\n");
+        input_close(in_fd);
+        return 1;
+    }
+    for (;;) {
+        ssize_t r = read_some(in_fd, buf, sizeof buf);
+        if (r < 0) {
+            fprintf(stderr, "atlas-sigil: input read failed: %s\n", strerror(errno));
+            input_close(in_fd);
+            return 1;
+        }
+        if (r == 0) break;
+        sg_sha256_update(&s256, buf, (size_t)r);
+        sg_sha512_update(&s512, buf, (size_t)r);
+        sg_keccak_absorb(&k3, buf, (size_t)r);
+        sg_blake2b_update(&b2, buf, (size_t)r);
+    }
+    input_close(in_fd);
+    sg_sha256_final(&s256, d256);
+    sg_sha512_final(&s512, d512);
+    sg_keccak_finalize(&k3, SG_SHA3_DOMAIN);
+    sg_keccak_squeeze(&k3, d3, sizeof d3);
+    if (sg_blake2b_final(&b2, db2) != 0) {
+        fprintf(stderr, "atlas-sigil: BLAKE2b failed\n");
+        return 1;
+    }
+    print_hex_line("sha256:", d256, sizeof d256);
+    print_hex_line("sha3-256:", d3, sizeof d3);
+    print_hex_line("sha512:", d512, sizeof d512);
+    print_hex_line("blake2b-512:", db2, sizeof db2);
+    return 0;
+}
+
+/* ---- bench ---- */
+static double monotonic_s(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static int cmd_bench(int argc, char **argv) {
+    (void)argv;
+    if (argc != 0) {
+        fprintf(stderr, "atlas-sigil: bench takes no options\n");
+        return 2;
+    }
+    volatile uint32_t sink = 0;
+    uint8_t d[32], z[32], m[32], sk[32], pk[32], sig[64], nonce24[24], nonce12[12];
+    uint8_t ek[SG_MLKEM768_EK_BYTES], dk[SG_MLKEM768_DK_BYTES];
+    uint8_t ct[SG_MLKEM768_CT_BYTES], ss[32];
+    uint8_t *buf1 = NULL, *buf2 = NULL, *work = NULL;
+    int rc = 1;
+    for (int i = 0; i < 32; i++) {
+        d[i] = (uint8_t)(i + 1); z[i] = (uint8_t)(i + 33); m[i] = (uint8_t)(i + 65);
+        sk[i] = (uint8_t)(i * 3 + 7);
+    }
+    memset(nonce24, 0x5a, sizeof nonce24);
+    memset(nonce12, 0x3c, sizeof nonce12);
+    printf("atlas-sigil %s bench (portable C99)\n", SIGIL_VERSION);
+
+    /* ML-KEM-768 */
+    {
+        const int n = 50;
+        double t0;
+        if (sg_mlkem768_keygen(ek, dk, d, z) != 0) goto fail;
+        t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            d[0] = (uint8_t)i;
+            if (sg_mlkem768_keygen(ek, dk, d, z) != 0) goto fail;
+            sink ^= ek[i % SG_MLKEM768_EK_BYTES];
+        }
+        printf("ML-KEM-768 keygen : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / n);
+        t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            m[0] = (uint8_t)i;
+            if (sg_mlkem768_encaps(ct, ss, ek, m) != 0) goto fail;
+            sink ^= ss[i % 32];
+        }
+        printf("ML-KEM-768 encaps : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / n);
+        t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            if (sg_mlkem768_decaps(ss, ct, dk) != 0) goto fail;
+            sink ^= ss[i % 32];
+        }
+        printf("ML-KEM-768 decaps : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / n);
+    }
+    /* X25519 */
+    {
+        const int n = 100;
+        double t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            sk[0] = (uint8_t)i;
+            sg_x25519_base(pk, sk);
+            sink ^= pk[i % 32];
+        }
+        printf("X25519 scalarmult : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / n);
+    }
+    /* Ed25519 */
+    {
+        const int n = 40;
+        double t0;
+        static const uint8_t msg[64] = { 1, 2, 3, 4, 5 };
+        sg_ed25519_public_key(pk, sk);
+        t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            sk[0] = (uint8_t)(i + 1);
+            sg_ed25519_public_key(pk, sk);
+            sink ^= pk[i % 32];
+        }
+        printf("Ed25519 keygen    : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / n);
+        sg_ed25519_public_key(pk, sk);
+        t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            if (sg_ed25519_sign(sig, msg, sizeof msg, sk) != 0) goto fail;
+            sink ^= sig[i % 64];
+        }
+        printf("Ed25519 sign      : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / n);
+        {
+            const int vn = 20;
+            t0 = monotonic_s();
+            for (int i = 0; i < vn; i++) {
+                int vr = sg_ed25519_verify(sig, msg, sizeof msg, pk);
+                if (vr != 1) goto fail;
+                sink ^= (uint32_t)vr;
+            }
+            printf("Ed25519 verify    : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / vn);
+        }
+    }
+    /* AEAD + hash throughput on 1 MiB */
+    buf1 = malloc(SG2_CHUNK_SIZE);
+    buf2 = malloc(SG2_CHUNK_SIZE);
+    if (!buf1 || !buf2) {
+        fprintf(stderr, "atlas-sigil: out of memory\n");
+        goto done;
+    }
+    for (size_t i = 0; i < SG2_CHUNK_SIZE; i++) buf1[i] = (uint8_t)(i * 13 + 7);
+    {
+        const int n = 16;
+        uint8_t tag[16];
+        double t0 = monotonic_s();
+        for (int i = 0; i < n; i++) {
+            if (sg_xchacha20_poly1305_seal(sk, nonce24, NULL, 0, buf1, SG2_CHUNK_SIZE, buf2, tag) != 0) goto fail;
+            sink ^= tag[i % 16];
+        }
+        {
+            double el = monotonic_s() - t0;
+            printf("XChaCha20-Poly1305 : %8.1f MiB/s (seal, 1 MiB chunks)\n",
+                   (double)n * (double)SG2_CHUNK_SIZE / (1024.0 * 1024.0) / el);
+        }
+    }
+    {
+        const int n = 8;
+        uint8_t dig[32];
+        sg_sha256_ctx c256;
+        double t0 = monotonic_s(), el;
+        for (int i = 0; i < n; i++) {
+            sg_sha256_init(&c256);
+            sg_sha256_update(&c256, buf1, SG2_CHUNK_SIZE);
+            sg_sha256_final(&c256, dig);
+            sink ^= dig[i % 32];
+        }
+        {
+            el = monotonic_s() - t0;
+            printf("SHA-256           : %8.1f MiB/s\n",
+                   (double)n * (double)SG2_CHUNK_SIZE / (1024.0 * 1024.0) / el);
+        }
+        {
+            sg_keccak k3;
+            uint8_t d3[32];
+            t0 = monotonic_s();
+            for (int i = 0; i < n; i++) {
+                sg_keccak_init(&k3, SG_SHA3_256_RATE);
+                sg_keccak_absorb(&k3, buf1, SG2_CHUNK_SIZE);
+                sg_keccak_finalize(&k3, SG_SHA3_DOMAIN);
+                sg_keccak_squeeze(&k3, d3, sizeof d3);
+                sink ^= d3[i % 32];
+            }
+            el = monotonic_s() - t0;
+            printf("SHA3-256          : %8.1f MiB/s\n",
+                   (double)n * (double)SG2_CHUNK_SIZE / (1024.0 * 1024.0) / el);
+        }
+    }
+    /* Argon2id default parameters (64 MiB, t=3, p=1) */
+    {
+        uint8_t out[32];
+        uint8_t salt[16];
+        static const uint8_t pw[] = "benchmark passphrase";
+        size_t wb = (size_t)SG2_ARGON_M_DEFAULT_KIB * 1024u;
+        double t0;
+        for (int i = 0; i < 16; i++) salt[i] = (uint8_t)i;
+        work = malloc(wb);
+        if (!work) {
+            fprintf(stderr, "atlas-sigil: out of memory for Argon2id\n");
+            goto done;
+        }
+        t0 = monotonic_s();
+        if (sg_argon2id(out, sizeof out, pw, sizeof pw - 1, salt, sizeof salt,
+                        SG2_ARGON_T_DEFAULT, SG2_ARGON_M_DEFAULT_KIB,
+                        SG2_ARGON_P_DEFAULT, work, wb) != 0) goto fail;
+        {
+            double el = monotonic_s() - t0;
+            printf("Argon2id default  : %8.1f ms (m=%u KiB, t=%u, p=%u)\n",
+                   el * 1000.0, (unsigned)SG2_ARGON_M_DEFAULT_KIB,
+                   (unsigned)SG2_ARGON_T_DEFAULT, (unsigned)SG2_ARGON_P_DEFAULT);
+        }
+        sink ^= out[0];
+    }
+    rc = 0;
+    goto done;
+fail:
+    fprintf(stderr, "atlas-sigil: bench failed\n");
+done:
+    (void)sink;
+    if (buf2) sigil_wipe(buf2, SG2_CHUNK_SIZE);
+    if (buf1) sigil_wipe(buf1, SG2_CHUNK_SIZE);
+    free(buf1); free(buf2);
+    if (work) { sigil_wipe(work, (size_t)SG2_ARGON_M_DEFAULT_KIB * 1024u); free(work); }
+    return rc;
+}
+
 /* ---------- CLI ---------- */
 
 typedef struct {
@@ -702,6 +1508,18 @@ int main(int argc, char **argv) {
     bool want_json = false;
     bool want_version = false;
     bool want_help = false;
+
+    /* v2 subcommands own their argument parsing and must come first. */
+    if (argc >= 2) {
+        const char *cmd = argv[1];
+        if (strcmp(cmd, "keygen") == 0) return cmd_keygen(argc - 2, argv + 2);
+        if (strcmp(cmd, "seal") == 0) return cmd_seal(argc - 2, argv + 2);
+        if (strcmp(cmd, "open") == 0) return cmd_open(argc - 2, argv + 2);
+        if (strcmp(cmd, "sign") == 0) return cmd_sign(argc - 2, argv + 2);
+        if (strcmp(cmd, "verify") == 0) return cmd_verify(argc - 2, argv + 2);
+        if (strcmp(cmd, "hash") == 0) return cmd_hash(argc - 2, argv + 2);
+        if (strcmp(cmd, "bench") == 0) return cmd_bench(argc - 2, argv + 2);
+    }
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -769,6 +1587,7 @@ int main(int argc, char **argv) {
            "version: %s\n"
            "stage: prototype\n"
            "cipher: %s\n"
+           "envelope: constellation-0x02\n"
            "state: %s\n",
            SIGIL_NODE, SIGIL_CONTRACT, SIGIL_VERSION, SIGIL_CIPHER,
            published ? state : "unavailable");
