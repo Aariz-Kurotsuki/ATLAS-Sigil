@@ -1,7 +1,7 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 04:20 +06
-Current phase: M1–M8 complete and verified; next is M9 (Bloom-X pure-language crypto library), then M10 (stretch).
+Updated: 2026-12-27 05:10 +06
+Current phase: M1–M10 complete and verified. Final report: docs/NIGHT_REPORT.md; done marker: NIGHT_DONE.
 Goal (user directive 03:15): evolve ATLAS-Sigil into a quantum-hard-design, from-scratch suite
 (hybrid ML-KEM-768 + X25519, Argon2id, XChaCha20-Poly1305, Ed25519) per docs/ROADMAP.md M1..M10;
 Bloom-X pure-language crypto lib; then Bloom-X AOT compiler extension.
@@ -22,7 +22,7 @@ Done marker: NIGHT_DONE (repo root)
 - [x] M8 hardening/sanitizers — ASan/UBSan full suite green, fuzz test, gcc/clang analyzers clean,
       constant-time review notes in docs/HARDENING.md. COMMITTED this turn (see git log).
 - [x] M9 Bloom-X sigil.bx library — committed in Bloom-X fc43257 (stdlib/sigil.bx, examples/03-stdlib/test_sigil.bx, docs).
-- [ ] M10 Bloom-X AOT compiler extension (stretch)
+- [x] M10 Bloom-X AOT compiler extension (stretch) — committed in Bloom-X fc8a842.
 
 ## M8 delivered
 - `tests/test_sigil2_fuzz.c`: fixed-seed deterministic fuzz harness wired into `make test`.
