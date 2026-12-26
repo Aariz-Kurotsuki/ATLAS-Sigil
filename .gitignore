@@ -1,0 +1,5 @@
+atlas-sigil
+*.o
+*.swp
+*~
+*.tmp
