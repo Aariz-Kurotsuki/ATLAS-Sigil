@@ -76,7 +76,10 @@ install: atlas-sigil $(INSTALL_GUI_DEPS)
 ifeq ($(HAVE_GTK3),1)
 	install -m 0755 atlas-sigil-gui "$(DESTDIR)$(BINDIR)/atlas-sigil-gui"
 	install -d "$(DESTDIR)$(APPDIR)" "$(DESTDIR)$(ICONDIR)"
-	install -m 0644 data/atlas-sigil.desktop "$(DESTDIR)$(APPDIR)/atlas-sigil.desktop"
+	@tmp="$(DESTDIR)$(APPDIR)/.atlas-sigil.desktop.tmp.$$"; \
+	sed 's|@EXEC@|$(BINDIR)/atlas-sigil-gui|g' data/atlas-sigil.desktop > "$$tmp" && \
+	chmod 0644 "$$tmp" && \
+	mv -f "$$tmp" "$(DESTDIR)$(APPDIR)/atlas-sigil.desktop" || { rm -f "$$tmp"; exit 1; }
 	install -m 0644 data/atlas-sigil.svg "$(DESTDIR)$(ICONDIR)/atlas-sigil.svg"
 	@if [ -z "$(DESTDIR)" ]; then \
 	  if command -v update-desktop-database >/dev/null 2>&1; then \

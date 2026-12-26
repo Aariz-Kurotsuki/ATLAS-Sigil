@@ -65,7 +65,9 @@ If GTK3 development files are not installed, `make` still builds the CLI and
 
 The GUI calls the project's in-memory message API directly; it does **not**
 shell out to the CLI. GUI and CLI share the same wire format, so messages
-encrypted in one can be decrypted by the other.
+encrypted in one can be decrypted by the other. `make install` writes the
+launcher with the absolute installed binary path, so Rofi/other launchers still
+find it when the compositor's `PATH` does not include `~/.local/bin`.
 
 ```sh
 atlas-sigil-gui --version

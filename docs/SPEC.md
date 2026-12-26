@@ -223,9 +223,12 @@ other invalid character or pair.
   as a labelled hex view and the copy action copies that hex representation.
 - `Ctrl+Enter` runs the action for the active tab. GUI and CLI share the same
   wire envelope, so ciphertext is interoperable in both directions.
-- Desktop packaging lives in `data/atlas-sigil.desktop` and
-  `data/atlas-sigil.svg`. `make install` installs the GUI and launcher when
-  GTK3 is available, and otherwise installs only the CLI.
+- Desktop packaging lives in `data/atlas-sigil.desktop` (template) and
+  `data/atlas-sigil.svg`. `make install` substitutes the absolute installed
+  GUI path for `@EXEC@` in both `Exec` and `TryExec`, so launchers such as
+  Rofi find the app even when the compositor's `PATH` omits `~/.local/bin`.
+  It installs the GUI and launcher when GTK3 is available, and otherwise
+  installs only the CLI.
 - The GUI displays the prototype warning on every window.
 
 ### 5.7 Prototype limits
