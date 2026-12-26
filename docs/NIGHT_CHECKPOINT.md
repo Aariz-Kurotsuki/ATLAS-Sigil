@@ -86,9 +86,51 @@ Done marker: NIGHT_DONE (repo root)
 - Date at M9 completion: 2026-12-27 04:30 +0600. Git status clean in both repos.
 - Honest status: educational/experimental pure-language crypto, not constant-time, not audited.
 
+## M10 delivered (Bloom-X repo, commit fc8a842)
+- Additive standalone AOT compiler `bloomx/tools/bxaot/` (C99, ~3,700 lines incl. tests, 7 source files):
+  lexer -> parser -> static typechecker -> direct x86-64 emitter + runtime helpers (raw Linux syscalls,
+  no libc) -> static ELF64 with two PT_LOAD segments (RX code at 0x401000, RW data page-aligned after it).
+  No assembler, linker or external binary. Core Bloom-X untouched; only `.gitignore` changed outside
+  the new directory (ignores the built bxaot binary; re-includes committed golden `tests/**/*.out` files,
+  which the root `*.out` rule would otherwise hide).
+- Supported subset: int (signed i64), bool, str (byte-oriented), list of int (value semantics), void
+  function returns; letx/assign/index-assign, if/elif/else, cycle while/N/each (with optional index),
+  break/continue, `<~`, up to 6 params, hoisted functions incl. mutual recursion, comments `//` and
+  `/// ... ///`; built-ins write, str.len, str.bytes, str.char, list.len, list.push, list.pop.
+  Unsupported: maps, floats, nested lists, `none`, switch, imports/stdlib, closures, nested functions,
+  FFI, GC. Deliberate differences from the VM documented in `README.md`: byte-oriented strings,
+  int-only lists, bool-only and/or, same-type ==, hoisted functions, fallthrough zero values,
+  write() with no args, exit 70 + `bxaot runtime error:` lines vs VM exit 1.
+- Safety model: full static typecheck before codegen; runtime checks for list/str bounds (incl. negative
+  indices), int overflow add/sub/mul/neg, div/mod by zero, INT64_MIN/-1 div and mod, list.pop empty,
+  call-depth > 4096 (script frame counts as 1, matching VM), 1 GiB bump heap mmap with OOM trap,
+  8 MiB input cap, atomic executable output (temp + fsync + rename), no output on compile
+  error, checked compiler allocator with atexit leak sweep. Known limits: Linux x86-64 only, no GC
+  (monotonic bump heap), 32-bit data addresses, no extra W^X/relro/stack-protector in generated code,
+  no stack unwinding on trap, loop nesting max 64, single translation unit — README says not audited,
+  no formal verification.
+- Tests in `bloomx/tools/bxaot/tests/`: 23 golden cases (VM-checked .out), 2 bxaot-only local semantics
+  cases, 17 runtime trap cases (exit 70, exact .err, .out before trap), 25 compile-error cases (exit 1,
+  message substring, no output file); `run_tests.sh` always runs these 67 checks and, when a VM is
+  found (or BLOOMX= set, skippable --no-diff), 40 differential checks + deterministic differential
+  fuzzer `gen_fuzz.py` (seed-based; 20 generated programs by default).
+- Bugs found and fixed during bring-up: RSP/R12 SIB addressing, prologue zero-loop patch, INT64_MIN
+  div/mod handling, mmap error check, negative string index reload, list/string equality setcc,
+  `not` codegen, zero-parameter prologue zeroing saved RBP, `list.push` clobbering RDI while evaluating
+  its value argument (found by the differential fuzzer; both a stdout mismatch and an a SIGSEGV;
+  regression cases added at tests/cases/23_list_push_arg_eval.bx and tests/traps/17_push_value_oob.bx),
+  fuzzer generator assigning to loop counters (fixed by keeping loop counters non-assignable).
+- Verification (at 2026-12-27 05:05 +0600): `make clean && make` warning-free (gcc 16.2.1, strict flags);
+  `make test` -> fuzz 20/20, `bxaot tests: 108 passed, 0 failed (differential: yes)`;
+  differential fuzz `--seed 20261227 --count 100` -> 100 passed, 0 failed; `make sanitize` (ASan+UBSan,
+  LSan on) -> 108 passed, 0 failed, no sanitizer diagnostics; release binary rebuilt afterwards.
+  Bloom-X repo working tree clean; commit fc8a842 on top of M9 fc43257. Nothing pushed.
+- Honest status: educational/experimental compiler, not audited, no formal verification; roadmap's
+  illustrative "float basics" and "type tags" were not implemented (no floats; static typing means no
+  runtime tags needed); tests cover only this machine/toolchain. M1-M10 are complete to the extent
+  documented above.
+- Time at M10 completion: 2026-12-27 05:07 +0600.
+
 ## Next exact step
-M10 (stretch): standalone additive AOT compiler under `bloomx/tools/bxaot/` in Bloom-X (do not change
-core Bloom-X). Typed subset -> direct x86-64 machine code in an ELF64 binary, safety checks on,
-differential tests vs the installed `bloomx` VM, docs with honest limits. Then write NIGHT_DONE and
-docs/NIGHT_REPORT.md, update this checkpoint, commit locally in atlas-sigil (and Bloom-X if any change),
-and delete automation aut_2b4316072001gIbxQsT6S0HOKc.
+Write docs/NIGHT_REPORT.md and NIGHT_DONE in atlas-sigil, commit locally, and delete automation
+aut_2b4316072001gIbxQsT6S0HOKc. Nothing left to build.
