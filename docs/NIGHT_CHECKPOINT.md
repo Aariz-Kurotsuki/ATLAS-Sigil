@@ -1,22 +1,22 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 03:37 +06
-Current phase: M1–M3 complete, starting M4 (BLAKE2b + Argon2id)
+Updated: 2026-12-27 04:00 +06
+Current phase: M1–M4 complete; M5 delegated to subagent in parallel; starting M6 (ML-KEM-768)
 Goal (user directive 03:15): evolve ATLAS-Sigil into a genuinely quantum-hard, from-scratch suite
 (hybrid ML-KEM-768 + X25519, Argon2id, XChaCha20-Poly1305, Ed25519; no prototype shortcuts) per
 docs/ROADMAP.md M1..M10; Bloom-X pure-language crypto lib; then Bloom-X AOT compiler extension.
-Do not stop until the user returns or all milestones are verified.
 Done marker: NIGHT_DONE (repo root)
 
 ## State checklist
-- [x] M0 recon: v0.1 prototype builds, make test green (core, codec, engine, message, CLI, gui args).
+- [x] M0 recon: v0.1 prototype builds, make test green.
 - [x] Roadmap written: docs/ROADMAP.md
 - [x] M1 SHA-2/HMAC/HKDF — src/sha2.{c,h}, tests/test_sha2.c, 43/43 pass
 - [x] M2 Keccak/SHA-3/SHAKE — src/keccak.{c,h}, tests/test_keccak.c, 24/24 pass
 - [x] M3 ChaCha/HChaCha/Poly1305/AEAD — src/chacha.{c,h}, tests/test_chacha.c, 35/35 pass
-- [ ] M4 BLAKE2b/Argon2id
-- [ ] M5 X25519/Ed25519
-- [ ] M6 ML-KEM-768
+- [x] M4 BLAKE2b/Argon2id — src/blake2b.{c,h}, src/argon2.{c,h}, tests/test_blake2b.c (21/21),
+      tests/test_argon2.c (22/22) — matches all RFC 9106 §5.3 Argon2d/i/id vectors exactly
+- [ ] M5 X25519/Ed25519 — delegated to subagent (files: src/curve25519.{c,h}, tests/test_curve.c)
+- [ ] M6 ML-KEM-768 — starting now (files: src/mlkem.{c,h}, tests/test_mlkem.c)
 - [ ] M7 Sigil v2 envelope + CLI
 - [ ] M8 hardening/sanitizers
 - [ ] M9 Bloom-X sigil.bx library (separate repo, additive, separate commits)
@@ -24,26 +24,17 @@ Done marker: NIGHT_DONE (repo root)
 
 ## Tests run this turn
 - `make test` -> core, codec, engine, message, sha2 (43), keccak (24), chacha (35),
-  CLI, sigil, GUI args: ALL PASS (exit 0). New crypto sources compile clean under project
-  warning set (-Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes ...).
+  blake2b (21), argon2 (22), CLI, sigil, GUI args: ALL PASS (exit 0).
 
 ## Decisions so far
-- v0/v0.1 ciphertext and CLI behavior stay working; new v2 is additive (format 0x02).
-- Test vectors cross-checked with Python hashlib/hmac and cited RFC/FIPS sections in test comments
-  (RFC 8439, draft-irtf-cfrg-xchacha-03, FIPS 202, FIPS 180-4, RFC 4231, RFC 5869); raw RFC text
-  cached in /tmp/opencode/vec (not committed; vectors themselves live in tests/).
-- OpenSSL only for cross-check scripts, never linked into the engine.
-- Subagent launches failed (infrastructure busy / connection error); all work done directly.
-- M3 counter guard: at counter 0xffffffff exactly 64 bytes allowed; 65+ rejected (-1).
-- Poly1305 empty-message test fixed: tag = pad s (key[16..32]).
+- v0/v0.1 ciphertext and CLI behavior stay working; v2 is additive (format 0x02).
+- Argon2: no malloc, caller-provided working memory of m_cost*1024 bytes; work_mem_bytes checked
+  against rounded m_prime; convenience wrapper sg_argon2id defaults documented in header.
+- Test vectors cross-checked with Python hashlib (sha2, blake2b) / RFC texts; provenance in test comments.
+- Subagent M5 gets exclusive ownership of src/curve25519.{c,h}, tests/test_curve.c; it must not
+  edit Makefile or other files; I review, wire Makefile, test, commit.
 
 ## Next exact step
-M4: write src/blake2b.{c,h} (RFC 7693 BLAKE2b incl. keyed + variable outlen) and
-src/argon2.{c,h} (RFC 9106 Argon2id, no malloc, caller-provided memory buffer, validated params,
-min m_cost 8 KiB), tests/test_blake2b.c + tests/test_argon2id.c with RFC 7693 / RFC 9106 vectors
-(cross-check with python hashlib.blake2b and reference values), wire Makefile, make test, commit.
-
-## Notes for resumed turns
-- Read docs/ROADMAP.md and this file first. Work only inside atlas-sigil (and additive Bloom-X files in M9/M10).
-- Never ask the user anything; they are asleep. Make reversible choices and record them here.
-- End each turn with: tests run + results, checkpoint update, git commit.
+M6: implement src/mlkem.{c,h} ML-KEM-768 per FIPS 203 using src/keccak.{c,h}; write
+tests/test_mlkem.c with official NIST ACVP vectors if downloadable (record URL) else deterministic
+self-test labeled self-generated; wire Makefile; make test; commit. Then integrate M5 when subagent finishes.

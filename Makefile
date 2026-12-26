@@ -65,8 +65,14 @@ tests/test_keccak: tests/test_keccak.c src/keccak.c src/keccak.h
 tests/test_chacha: tests/test_chacha.c src/chacha.c src/chacha.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_chacha.c src/chacha.c $(LDFLAGS)
 
+tests/test_blake2b: tests/test_blake2b.c src/blake2b.c src/blake2b.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_blake2b.c src/blake2b.c $(LDFLAGS)
+
+tests/test_argon2: tests/test_argon2.c src/argon2.c src/argon2.h src/blake2b.c src/blake2b.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_argon2.c src/argon2.c src/blake2b.c $(LDFLAGS)
+
 test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message \
-      tests/test_sha2 tests/test_keccak tests/test_chacha
+      tests/test_sha2 tests/test_keccak tests/test_chacha tests/test_blake2b tests/test_argon2
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
@@ -74,6 +80,8 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 	./tests/test_sha2
 	./tests/test_keccak
 	./tests/test_chacha
+	./tests/test_blake2b
+	./tests/test_argon2
 	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
 	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \
@@ -82,7 +90,9 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 clean:
 	rm -f atlas-sigil atlas-sigil-gui tests/test_core tests/test_codec \
 	      tests/test_engine tests/test_message tests/test_sha2 \
-	      tests/test_keccak tests/test_chacha *.o
+	      tests/test_keccak tests/test_chacha tests/test_blake2b \
+	      tests/test_argon2 tests/test_curve tests/test_mlkem \
+	      tests/test_sigil2 *.o
 
 install: atlas-sigil $(INSTALL_GUI_DEPS)
 	install -d "$(DESTDIR)$(BINDIR)"
