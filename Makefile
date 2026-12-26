@@ -74,9 +74,12 @@ tests/test_argon2: tests/test_argon2.c src/argon2.c src/argon2.h src/blake2b.c s
 tests/test_mlkem: tests/test_mlkem.c src/mlkem.c src/mlkem.h src/keccak.c src/keccak.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_mlkem.c src/mlkem.c src/keccak.c $(LDFLAGS)
 
+tests/test_curve: tests/test_curve.c src/curve25519.c src/curve25519.h src/sha2.c src/sha2.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_curve.c src/curve25519.c src/sha2.c $(LDFLAGS)
+
 test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message \
       tests/test_sha2 tests/test_keccak tests/test_chacha tests/test_blake2b tests/test_argon2 \
-      tests/test_mlkem
+      tests/test_mlkem tests/test_curve
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
@@ -87,6 +90,7 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 	./tests/test_blake2b
 	./tests/test_argon2
 	./tests/test_mlkem
+	./tests/test_curve
 	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
 	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \

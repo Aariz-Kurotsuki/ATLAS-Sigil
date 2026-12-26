@@ -15,7 +15,7 @@
 
 typedef unsigned __int128 u128;
 
-#define FE_MASK ((uint64_t)1 << 51) - 1
+#define FE_MASK ((((uint64_t)1) << 51) - 1)
 
 typedef struct { uint64_t v[5]; } fe;
 
@@ -119,34 +119,36 @@ static void fe_frombytes(fe *h, const uint8_t s[32]) {
 }
 
 static void fe_tobytes(uint8_t s[32], const fe *f) {
-    /* Normalize limbs, then conditionally subtract p so the output is the
-     * unique canonical representative in [0, p).  Branchless selection. */
-    static const uint64_t P[5] = {
-        ((uint64_t)1 << 51) - 19u, FE_MASK, FE_MASK, FE_MASK, FE_MASK
-    };
-    uint64_t v[5], d[5], borrow, mask;
-    int i;
-
-    v[0] = f->v[0]; v[1] = f->v[1]; v[2] = f->v[2];
-    v[3] = f->v[3]; v[4] = f->v[4];
-    for (i = 0; i < 2; i++) {
-        uint64_t c = v[0] >> 51; v[0] &= FE_MASK; v[1] += c;
-        c = v[1] >> 51; v[1] &= FE_MASK; v[2] += c;
-        c = v[2] >> 51; v[2] &= FE_MASK; v[3] += c;
-        c = v[3] >> 51; v[3] &= FE_MASK; v[4] += c;
-        c = v[4] >> 51; v[4] &= FE_MASK; v[0] += c * 19u;
-    }
-    borrow = 0;
-    for (i = 0; i < 5; i++) d[i] = sub_borrow(v[i], P[i], &borrow);
-    mask = 0u - (1u - borrow); /* borrow == 0 -> take v - p */
-    for (i = 0; i < 5; i++) v[i] = (d[i] & mask) | (v[i] & ~mask);
-
+    /* Normalize limbs, then conditionally subtract p via the classic
+     * "add 19, carry out of bit 255" test.  Branchless throughout. */
+    fe hf = *f;
+    uint64_t h0, h1, h2, h3, h4, c, q;
+    fe_carry(&hf);
+    h0 = hf.v[0]; h1 = hf.v[1]; h2 = hf.v[2]; h3 = hf.v[3]; h4 = hf.v[4];
+    /* propagate so every limb is < 2^51 (v[0] <= 2^51 + 18 before this) */
+    c = h0 >> 51; h0 &= FE_MASK; h1 += c;
+    c = h1 >> 51; h1 &= FE_MASK; h2 += c;
+    c = h2 >> 51; h2 &= FE_MASK; h3 += c;
+    c = h3 >> 51; h3 &= FE_MASK; h4 += c;
+    c = h4 >> 51; h4 &= FE_MASK; h0 += c * 19u;
+    /* q = 1 iff the value is >= p */
+    q = (h0 + 19u) >> 51;
+    q = (h1 + q) >> 51;
+    q = (h2 + q) >> 51;
+    q = (h3 + q) >> 51;
+    q = (h4 + q) >> 51;
+    h0 += 19u * q;
+    c = h0 >> 51; h0 &= FE_MASK; h1 += c;
+    c = h1 >> 51; h1 &= FE_MASK; h2 += c;
+    c = h2 >> 51; h2 &= FE_MASK; h3 += c;
+    c = h3 >> 51; h3 &= FE_MASK; h4 += c;
+    h4 &= FE_MASK; /* any carry out is the 2^255 we subtracted */
     /* Pack 5x51 bits into 32 little-endian bytes. */
     {
-        uint64_t w0 = v[0] | (v[1] << 51);
-        uint64_t w1 = (v[1] >> 13) | (v[2] << 38);
-        uint64_t w2 = (v[2] >> 26) | (v[3] << 25);
-        uint64_t w3 = (v[3] >> 39) | (v[4] << 12);
+        uint64_t w0 = h0 | (h1 << 51);
+        uint64_t w1 = (h1 >> 13) | (h2 << 38);
+        uint64_t w2 = (h2 >> 26) | (h3 << 25);
+        uint64_t w3 = (h3 >> 39) | (h4 << 12);
         store64le(s, w0);
         store64le(s + 8, w1);
         store64le(s + 16, w2);
@@ -178,11 +180,6 @@ static void fe_invert(fe *out, const fe *z) {
     fe_pow(out, z, EXP);
 }
 
-/* h = f if mask == all-ones, h unchanged if mask == 0 (constant time). */
-static void fe_cmov(fe *h, const fe *f, uint64_t mask) {
-    int i;
-    for (i = 0; i < 5; i++) h->v[i] ^= (h->v[i] ^ f->v[i]) & mask;
-}
 static void fe_cswap(fe *a, fe *b, uint64_t mask) {
     int i;
     for (i = 0; i < 5; i++) {
@@ -210,7 +207,6 @@ static int fe_isnegative(const fe *f) {
 }
 
 /* ---- Ed25519 constants (public, verified against RFC 8032 §5.1) ---- */
-static const fe FE_ZERO = {{ 0, 0, 0, 0, 0 }};
 static const fe FE_ONE = {{ 1, 0, 0, 0, 0 }};
 static const fe FE_D = {{
     0x34dca135978a3ULL, 0x1a8283b156ebdULL, 0x5e7a26001c029ULL,
@@ -447,9 +443,8 @@ static void ge_add(ge *r, const ge *p, const ge *q) {
     fe_mul(&b, &t1, &t2);
     fe_mul(&t1, &p->T, &q->T);
     fe_mul(&cc, &t1, &FE_2D);
-    fe_add(&t1, &p->Z, &p->Z);
-    fe_add(&t2, &q->Z, &q->Z);
-    fe_mul(&d, &t1, &t2);
+    fe_add(&t1, &p->Z, &p->Z);   /* 2*Z1 */
+    fe_mul(&d, &t1, &q->Z);      /* D = 2*Z1*Z2 */
     fe_sub(&e, &b, &a);
     fe_sub(&f, &d, &cc);
     fe_add(&g, &d, &cc);
@@ -482,8 +477,8 @@ static void ge_scalarmult(ge *r, const uint8_t scalar[32], const ge *A) {
         ge_cswap(&r0, &r1, mask);
         ge_add(&sum, &r0, &r1);
         ge_double(&dbl, &r0);
-        r0 = sum;
-        r1 = dbl;
+        r0 = dbl;
+        r1 = sum;
         ge_cswap(&r0, &r1, mask);
     }
     *r = r0;
