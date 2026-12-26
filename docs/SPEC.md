@@ -1,7 +1,7 @@
 # ATLAS-Sigil working specification
 
-**Status:** design v0 locked; core implementation in progress. No complete
-encryption engine exists yet.
+**Status:** design v0 locked; prototype engine implemented and tested
+(unreviewed). Not for real secrets.
 
 ## 1. Roles
 
@@ -128,7 +128,7 @@ shuffle), so the core is a permutation. Keystream and tag use only the forward
 direction, so decryption never needs inverse rounds. No lookup tables and no
 data-dependent branches or indices.
 
-## 5. v0 engine (locked design, not yet implemented)
+## 5. v0 engine (locked design, implemented in prototype)
 
 ### 5.1 Seed to keys
 
@@ -190,14 +190,26 @@ Text output is the payload encoded with the pair mapping (2 characters per
 byte, no separators required). Decoder skips ASCII whitespace and rejects any
 other invalid character or pair.
 
-### 5.5 CLI (planned)
+### 5.5 CLI (implemented in prototype)
 
-- `atlas-sigil encrypt` and `atlas-sigil decrypt`; seed is read from a file
-  or terminal prompt, **never** from argv, logs or status output.
-- Output is written atomically where a file is used; decrypted plaintext is
-  released only after tag verification succeeds.
-- Err on any invalid seed character/length, invalid pair, bad payload, wrong
-  tag, I/O error or short read; leave no partial plaintext on failure.
+- `atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]` and
+  `atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]`.
+- Seed is read from `--seed-file` (8–32 characters, one trailing newline
+  ignored), **never** from argv, logs or status output.
+- `--in` / `--out` default to stdin/stdout; `-` means the same. File outputs
+  are written to a temporary file and renamed on success; decrypted plaintext
+  is released only after tag verification succeeds.
+- Any invalid seed character/length, invalid pair, bad payload, wrong tag,
+  I/O error or short read fails with a non-zero exit; no partial plaintext
+  file is left behind. Encrypting to stdout is streamed and may leave a
+  partial prefix if an I/O error occurs; decrypting to stdout releases
+  nothing until the tag verifies.
+
+### 5.6 Prototype limits
+
+- The KDF is fast and the seed is short; brute-force resistance is weak.
+- Not audited, not constant-time everywhere, no fuzzing or side-channel review
+  yet. Treat v0 as a teaching prototype.
 
 ## 6. Guardrails
 

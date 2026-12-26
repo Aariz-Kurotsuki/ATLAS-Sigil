@@ -12,7 +12,7 @@ fail() {
 }
 
 out=$("$BIN" --version)
-[ "$out" = "atlas-sigil 0.1.0" ] || fail "--version output: $out"
+[ "$out" = "atlas-sigil 0.2.0" ] || fail "--version output: $out"
 
 "$BIN" --help | grep -q "ATLAS-Sigil" || fail "--help missing title"
 
@@ -20,8 +20,8 @@ xj=$(XDG_CACHE_HOME="$TMP/cache" "$BIN" --status --json)
 printf '%s\n' "$xj" | grep -q '"node":"atlas-sigil"' || fail "status node"
 printf '%s\n' "$xj" | grep -q '"contract":1' || fail "status contract"
 printf '%s\n' "$xj" | grep -q '"present":true' || fail "status present"
-printf '%s\n' "$xj" | grep -q '"stage":"foundation"' || fail "status stage"
-printf '%s\n' "$xj" | grep -q '"cipher":null' || fail "status cipher"
+printf '%s\n' "$xj" | grep -q '"stage":"prototype"' || fail "status stage"
+printf '%s\n' "$xj" | grep -q '"cipher":"sigil-core-v0"' || fail "status cipher"
 
 STATUS_FILE="$TMP/cache/atlas-sigil/status.json"
 [ -f "$STATUS_FILE" ] || fail "status.json not written"

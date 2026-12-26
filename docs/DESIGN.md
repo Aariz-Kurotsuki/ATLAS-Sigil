@@ -49,17 +49,18 @@ principles; claims of security require evidence and review, never confidence.
 
 ## Milestones
 
-- **M0 Foundation (current):** C build, CLI, status contract, test harness.
-- **M1 Arithmetic lab:** bit/byte operations, rotations, XOR streams, GF math
-  helpers and test-vector runner.
-- **M2 Symmetric core:** key schedule + round function derived and tested
-  against known-answer vectors.
-- **M3 Modes and authentication:** nonce handling, streaming encryption,
-  authentication tag / MAC, fail-closed decryption.
-- **M4 File format and CLI:** encrypt/decrypt commands, passwords via KDF,
-  atomic output, test-environment workflows.
-- **M5 Review and integration:** code audit, fuzzing, vector coverage, optional
-  ATEX/Lyra hook.
+- **M0 Foundation (done):** C build, CLI, status contract, test harness.
+- **M1 Arithmetic lab (done):** ARX round primitives, rotations, XOR and
+  little-endian word helpers with known-answer tests.
+- **M2 Symmetric core (v0 done):** Sigil Core v0 permutation, independent
+  reference cross-check, known-answer and avalanche tests.
+- **M3 Modes and authentication (v0 done):** seed-to-key derivation, nonce
+  handling, streaming keystream, authentication tag, fail-closed decryption.
+- **M4 File format and CLI (v0 done):** `encrypt`/`decrypt` commands with
+  pair codec, `--seed-file`, atomic outputs and CLI negative tests.
+- **M5 Review and integration (current):** adversarial review, fuzzing,
+  side-channel and format review, longer seeds / slow KDF, optional ATEX/Lyra
+  hook.
 
 ## Non-goals for now
 

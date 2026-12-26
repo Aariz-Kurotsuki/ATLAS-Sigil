@@ -4,7 +4,7 @@ PKG_CONFIG ?= pkg-config
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 
-VERSION := 0.1.0
+VERSION := 0.2.0
 
 WARN := -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes \
         -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wwrite-strings -Wundef
@@ -13,18 +13,30 @@ CFLAGS ?=
 
 all: atlas-sigil
 
-atlas-sigil: src/main.c src/core.c src/core.h
-	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c src/core.c $(LDFLAGS)
+CORE_SRC := src/core.c
+ENGINE_SRC := src/engine.c src/codec.c $(CORE_SRC)
 
-tests/test_core: tests/test_core.c src/core.c src/core.h
-	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_core.c src/core.c $(LDFLAGS)
+atlas-sigil: src/main.c $(ENGINE_SRC) src/core.h src/codec.h src/engine.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c $(ENGINE_SRC) $(LDFLAGS)
 
-test: atlas-sigil tests/test_core
+tests/test_core: tests/test_core.c $(CORE_SRC) src/core.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_core.c $(CORE_SRC) $(LDFLAGS)
+
+tests/test_codec: tests/test_codec.c src/codec.c src/codec.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_codec.c src/codec.c $(LDFLAGS)
+
+tests/test_engine: tests/test_engine.c $(ENGINE_SRC) src/core.h src/codec.h src/engine.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_engine.c $(ENGINE_SRC) $(LDFLAGS)
+
+test: atlas-sigil tests/test_core tests/test_codec tests/test_engine
 	./tests/test_core
+	./tests/test_codec
+	./tests/test_engine
+	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
 
 clean:
-	rm -f atlas-sigil tests/test_core *.o
+	rm -f atlas-sigil tests/test_core tests/test_codec tests/test_engine *.o
 
 install: atlas-sigil
 	install -d "$(DESTDIR)$(BINDIR)"

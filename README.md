@@ -6,9 +6,10 @@ and authentication from first principles — every byte, round, padding rule,
 nonce and failure path owned and proven by us, not wrapped around a borrowed
 cipher.
 
-> **Stage: foundation.** No cipher is implemented yet. This release contains
-> the project build, CLI, ATLAS status contract and test harness. It must not
-> be used to protect real secrets.
+> **Stage: v0 prototype (unreviewed).** Encryption, decryption and
+> authentication work end-to-end for experiments. The cipher is custom, the
+> KDF is fast rather than password-hardened, and the default seed is short.
+> **Do not use it to protect real secrets.**
 
 ## Why
 
@@ -22,12 +23,32 @@ scratch.
 
 ```sh
 make                 # builds ./atlas-sigil (C99, libc + POSIX only)
-make test            # runs tests/test_sigil.sh
+make test            # core, codec, engine, CLI and status tests
 make install         # ~/.local/bin/atlas-sigil (PREFIX overridable)
 make clean
 ```
 
 ## Usage
+
+```sh
+printf 'Aa1_.xY9\n' > seed.txt
+chmod 600 seed.txt
+
+printf 'hello' | atlas-sigil encrypt --seed-file seed.txt > message.sigil
+atlas-sigil decrypt --seed-file seed.txt < message.sigil
+```
+
+`encrypt` and `decrypt` also accept `--in FILE` and `--out FILE`;
+`-` or an omitted option means stdin/stdout. The seed file holds 8–32
+characters from the 84-character seed alphabet (one trailing newline is
+ignored). The seed is **never** accepted in argv.
+
+Ciphertext is text: every payload byte becomes two characters from
+`A–Z a–z 0–9`. Hidden inside the payload are a magic/version header, a fresh
+16-byte nonce, the ciphertext and a 16-byte authentication tag. Decryption
+verifies the tag before releasing plaintext; wrong seed, tampering, truncation
+or invalid pairs fail closed. File outputs are written to a temporary file and
+renamed only on success.
 
 ```sh
 atlas-sigil --version
@@ -42,8 +63,9 @@ ATLAS family contract: `$ATLAS_CACHE_DIR`, else `$XDG_CACHE_HOME`, else
 
 ## Design
 
-- [docs/SPEC.md](docs/SPEC.md) — working specification: seed alphabet (84
-  characters), byte representation and ciphertext pair format, open decisions.
+- [docs/SPEC.md](docs/SPEC.md) — locked v0 specification: alphabet, pair
+  mapping, Sigil Core v0, seed-to-key derivation, keystream, tag and wire
+  envelope.
 - [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model and
   milestone roadmap.
 
