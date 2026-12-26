@@ -21,7 +21,7 @@ Done marker: NIGHT_DONE (repo root)
       tests/test_v2_cli.sh, CLI v0.4.0, docs/CRYPTO.md + SPEC/README updated. COMMITTED d716732.
 - [x] M8 hardening/sanitizers — ASan/UBSan full suite green, fuzz test, gcc/clang analyzers clean,
       constant-time review notes in docs/HARDENING.md. COMMITTED this turn (see git log).
-- [ ] M9 Bloom-X sigil.bx library (separate repo, additive, separate commits)
+- [x] M9 Bloom-X sigil.bx library — committed in Bloom-X fc43257 (stdlib/sigil.bx, examples/03-stdlib/test_sigil.bx, docs).
 - [ ] M10 Bloom-X AOT compiler extension (stretch)
 
 ## M8 delivered
@@ -69,10 +69,26 @@ Done marker: NIGHT_DONE (repo root)
 - Subagent M5 completed and reviewed; no subagents running now.
 - M7 commit d716732; M8 commit follows this checkpoint.
 
+## M9 delivered (Bloom-X repo, commit fc43257)
+- `bloomx/stdlib/sigil.bx` (771 lines): pure-BloomX SHA-256, HMAC-SHA256, HKDF-SHA256, HChaCha20,
+  ChaCha20 block/xor, Poly1305 (+ verify), ChaCha20-Poly1305 AEAD seal/open, XChaCha20-Poly1305 seal/open
+  (24-byte nonce), sigil_hex/unhex/text_bytes. Byte lists (ints 0..255); 65,536-entry XOR table
+  (~0.05 s, ~1 MiB); explicit 26-bit-limb Poly1305 safe in signed 64-bit ints; guards return none / /[]
+  for bad lengths, bad counter, non-byte lists, counter wrap.
+- `bloomx/examples/03-stdlib/test_sigil.bx`: FIPS 180-4 SHA-256, RFC 4231 HMAC cases 1-4/6/7, RFC 5869
+  HKDF cases 1-3, RFC 8439 ChaCha/Poly1305/AEAD, draft XChaCha HChaCha + A.1, tamper/truncation/wrong
+  key/length negatives, counter-wrap guard, empty/1/64/65/1000-byte round-trips with AAD.
+- Docs: bloomx/docs/bloomx_docs.md new `stdlib/sigil.bx` section (status: educational, not constant-time,
+  not audited); bloomx/README.md stdlib table row. No core Bloom-X files changed. Not pushed.
+- Verification: `BLOOMX_STDLIB=$PWD/bloomx/stdlib bloomx --no-cache --check` module + test ok;
+  test run prints `sigil tests: all passed` (~1.0 s, --no-cache and cached modes); namespace import
+  `resonate "sigil.bx" as s` and selective import both work; existing test_json.bx still passes.
+- Date at M9 completion: 2026-12-27 04:30 +0600. Git status clean in both repos.
+- Honest status: educational/experimental pure-language crypto, not constant-time, not audited.
+
 ## Next exact step
-M9: inspect /home/artix/Projects/Bloom-X (README/docs, bloomx/stdlib style, examples/03-stdlib tests,
-installed bloomx 1.5.1.0 behavior). Add `bloomx/stdlib/sigil.bx` implementing SHA-256, HMAC-SHA256, HKDF,
-ChaCha20, Poly1305, XChaCha20-Poly1305 seal/open (24-byte nonce; SHA-512/Argon2id-lite optional if time),
-with careful signed 64-bit bit operations. Add `examples/03-stdlib/test_sigil_*.bx` / `tools/sigil_test.py`
-using RFC vectors; run with installed bloomx; document API in Bloom-X README/docs; commit additively in
-Bloom-X repo only (do not push). Then M10 stretch only after M9 green.
+M10 (stretch): standalone additive AOT compiler under `bloomx/tools/bxaot/` in Bloom-X (do not change
+core Bloom-X). Typed subset -> direct x86-64 machine code in an ELF64 binary, safety checks on,
+differential tests vs the installed `bloomx` VM, docs with honest limits. Then write NIGHT_DONE and
+docs/NIGHT_REPORT.md, update this checkpoint, commit locally in atlas-sigil (and Bloom-X if any change),
+and delete automation aut_2b4316072001gIbxQsT6S0HOKc.
