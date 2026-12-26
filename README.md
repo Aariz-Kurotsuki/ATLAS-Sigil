@@ -42,8 +42,10 @@ ATLAS family contract: `$ATLAS_CACHE_DIR`, else `$XDG_CACHE_HOME`, else
 
 ## Design
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the charter, crypto rules, threat
-model and milestone roadmap.
+- [docs/SPEC.md](docs/SPEC.md) — working specification: seed alphabet (84
+  characters), byte representation and ciphertext pair format, open decisions.
+- [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model and
+  milestone roadmap.
 
 ## Integration (ATLAS constellation)
 
