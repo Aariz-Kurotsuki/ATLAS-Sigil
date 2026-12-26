@@ -38,7 +38,7 @@ int sigil_message_encrypt(const uint8_t *seed, size_t seed_len,
 
     payload[0] = 'A';
     payload[1] = 'S';
-    payload[2] = 0x00;
+    payload[2] = SIGIL_FORMAT_CURRENT;
     memcpy(payload + 3, nonce, SIGIL_NONCE_SIZE);
 
     sigil_stream st;
@@ -77,18 +77,16 @@ int sigil_message_decrypt(const uint8_t *seed, size_t seed_len,
     *out_plain = NULL;
     *out_len = 0;
     if (!text && text_len > 0) return -1;
+    if (!sigil_seed_valid(seed, seed_len)) return -1;
 
     uint8_t k_enc[SIGIL_KEY_SIZE];
     uint8_t k_mac[SIGIL_KEY_SIZE];
-    if (sigil_derive_keys(seed, seed_len, k_enc, k_mac) != 0) return -1;
+    memset(k_enc, 0, sizeof k_enc);
+    memset(k_mac, 0, sizeof k_mac);
 
     size_t cap = text_len / 2u + 1u;
     uint8_t *plain = malloc(cap);
-    if (!plain) {
-        sigil_wipe(k_enc, sizeof k_enc);
-        sigil_wipe(k_mac, sizeof k_mac);
-        return -1;
-    }
+    if (!plain) return -1;
 
     uint8_t header[SIGIL_HEADER_SIZE];
     size_t header_len = 0;
@@ -125,8 +123,15 @@ int sigil_message_decrypt(const uint8_t *seed, size_t seed_len,
         if (header_len < SIGIL_HEADER_SIZE) {
             header[header_len++] = b;
             if (header_len == SIGIL_HEADER_SIZE) {
+                uint8_t version = header[2];
                 if (header[0] != 'A' || header[1] != 'S' ||
-                    header[2] != 0x00) {
+                    (version != SIGIL_FORMAT_V0 &&
+                     version != SIGIL_FORMAT_V01)) {
+                    ok = 0;
+                    break;
+                }
+                if (sigil_derive_keys_version(seed, seed_len, version,
+                                              k_enc, k_mac) != 0) {
                     ok = 0;
                     break;
                 }

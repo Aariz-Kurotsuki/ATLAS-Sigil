@@ -2,7 +2,7 @@
 Type=Application
 Name=ATLAS-Sigil
 GenericName=Encryption Tool
-Comment=From-scratch authenticated encryption (v0 prototype)
+Comment=From-scratch authenticated encryption (v0.1 prototype)
 Exec=@EXEC@
 TryExec=@EXEC@
 Icon=atlas-sigil

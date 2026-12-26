@@ -57,6 +57,10 @@ principles; claims of security require evidence and review, never confidence.
   reference cross-check, known-answer and avalanche tests.
 - **M3 Modes and authentication (v0 done):** seed-to-key derivation, nonce
   handling, streaming keystream, authentication tag, fail-closed decryption.
+- **M3.1 Seed-driven recipe (v0.1 done):** Candidate C forward/reverse recipe
+  selected in the recipe lab, known-answer vectors for 8- and 32-character
+  seeds, mutation checks, format `0x01` envelope, with legacy `0x00`
+  ciphertext still decryptable.
 - **M4 File format and CLI (v0 done):** `encrypt`/`decrypt` commands with
   pair codec, `--seed-file`, atomic outputs and CLI negative tests.
 - **M5 Desktop GUI (v0 done):** native GTK3 front end linked directly to the

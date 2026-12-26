@@ -13,10 +13,11 @@ It ships as two front ends over the same engine:
 - **ATLAS-Sigil CLI** (`atlas-sigil`) — a small C99 command-line tool for
   scripts, pipes and files.
 
-> **Stage: v0 prototype (unreviewed).** Encryption, decryption and
-> authentication work end-to-end for experiments. The cipher is custom, the
-> KDF is fast rather than password-hardened, and the default seed is short.
-> **Do not use it to protect real secrets.**
+> **Stage: v0.1 prototype (unreviewed).** Encryption, decryption and
+> authentication work end-to-end for experiments. New messages use the
+> seed-driven v0.1 key recipe; legacy v0 ciphertext still decrypts. The cipher
+> is custom, the KDF is fast rather than password-hardened, and the default
+> seed is short. **Do not use it to protect real secrets.**
 
 ## Why
 
@@ -60,8 +61,8 @@ If GTK3 development files are not installed, `make` still builds the CLI and
 - **Binary plaintext:** when decrypted bytes are not valid UTF-8 text, the GUI
   shows a hex view and the copy button becomes **Copy hex**. The CLI can
   encrypt arbitrary binary input; the GUI decrypts and displays it.
-- **Prototype warning:** the GUI repeats that this is a custom v0 cipher with a
-  short seed and must not be used for real secrets.
+- **Prototype warning:** the GUI repeats that this is a custom v0.1 cipher with
+  a fast KDF and short default seed and must not be used for real secrets.
 
 The GUI calls the project's in-memory message API directly; it does **not**
 shell out to the CLI. GUI and CLI share the same wire format, so messages
@@ -91,10 +92,13 @@ ignored). The seed is **never** accepted in argv.
 
 Ciphertext is text: every payload byte becomes two characters from
 `A–Z a–z 0–9`. Hidden inside the payload are a magic/version header, a fresh
-16-byte nonce, the ciphertext and a 16-byte authentication tag. Decryption
-verifies the tag before releasing plaintext; wrong seed, tampering, truncation
-or invalid pairs fail closed. File outputs are written to a temporary file and
-renamed only on success.
+16-byte nonce, the ciphertext and a 16-byte authentication tag. New messages
+use envelope format `0x01` and the v0.1 seed-driven key recipe; decryption
+also accepts legacy `0x00` v0 messages and picks the matching key derivation
+from the header. Unknown versions fail closed. Decryption verifies the tag
+before releasing plaintext; wrong seed, tampering, truncation or invalid pairs
+fail closed. File outputs are written to a temporary file and renamed only on
+success.
 
 ```sh
 atlas-sigil --version
@@ -109,9 +113,9 @@ ATLAS family contract: `$ATLAS_CACHE_DIR`, else `$XDG_CACHE_HOME`, else
 
 ## Design
 
-- [docs/SPEC.md](docs/SPEC.md) — locked v0 specification: alphabet, pair
-  mapping, Sigil Core v0, seed-to-key derivation, keystream, tag, wire
-  envelope, CLI and desktop GUI behaviour.
+- [docs/SPEC.md](docs/SPEC.md) — v0.1 working specification: alphabet, pair
+  mapping, Sigil Core v0, the v0.1 seed-driven key recipe, legacy v0 key
+  derivation, keystream, tag, wire envelope, CLI and desktop GUI behaviour.
 - [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model and
   milestone roadmap.
 
@@ -119,7 +123,7 @@ ATLAS family contract: `$ATLAS_CACHE_DIR`, else `$XDG_CACHE_HOME`, else
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
   [--json]`: `node`, `contract` (1), `version`, `present`,
-  `updated`, `stage`, `cipher`.
+  `updated`, `stage`, `cipher` (`sigil-core-v0.1`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.
 - **Hook:** `atlas-sigil --status --json` or read
   `<cache>/atlas-sigil/status.json`; no daemon, socket or broker. Missing or

@@ -29,6 +29,28 @@ printf 'hello' > "$TMP/msg"
     fail "decrypt hello"
 cmp -s "$TMP/msg" "$TMP/out" || fail "hello round trip mismatch"
 
+# New ciphertext uses envelope format 0x01: pair AP is byte 1, after magic AS.
+CT_HEAD="$(cut -c1-6 "$TMP/ct")"
+[ "$CT_HEAD" = "PtUFAP" ] || fail "new ciphertext format header: $CT_HEAD"
+
+# Legacy v0 ciphertext (seed Aa1_.xY9, nonce 00..0f, plaintext "hello").
+LEGACY_CT='PtUFAAAAAPAeAtA8BNBcBrB6CLCaCpC4DJDYDntAElaXA8EWR4gpSJQrS2X7lug4Cp41S2X7KKZ3wYkh'
+printf '%s\n' "$LEGACY_CT" > "$TMP/legacy.ct"
+"$BIN" decrypt --seed-file "$SEED" --in "$TMP/legacy.ct" --out "$TMP/legacy.out" ||
+    fail "decrypt legacy v0 ciphertext"
+[ "$(cat "$TMP/legacy.out")" = "hello" ] || fail "legacy v0 plaintext mismatch"
+
+# Unknown envelope versions fail before producing plaintext.
+UNKNOWN_CT='PtUFAeAAAPAeAtA8BNBcBrB6CLCaCpC4DJDYDnORfNzDkSXOnbbVnMYMUy3oZoVSPA1dkwFUAAHQcxxH'
+printf '%s\n' "$UNKNOWN_CT" > "$TMP/unknown.ct"
+if "$BIN" decrypt --seed-file "$SEED" --in "$TMP/unknown.ct" \
+        --out "$TMP/unknown.out" 2>"$TMP/unknown.err"; then
+    fail "unknown envelope version accepted"
+fi
+grep -q "unsupported ciphertext format" "$TMP/unknown.err" ||
+    fail "unknown envelope version error message"
+[ ! -e "$TMP/unknown.out" ] || fail "unknown envelope version left output"
+
 # Ciphertext is text made only of the 62-character alphabet plus whitespace.
 if LC_ALL=C tr -d 'A-Za-z0-9 \n\r\t' < "$TMP/ct" | grep -q .; then
     fail "ciphertext contains characters outside the pair alphabet"

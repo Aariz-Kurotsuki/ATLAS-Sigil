@@ -12,13 +12,25 @@
 #define SIGIL_HEADER_SIZE 19u
 #define SIGIL_OVERHEAD 35u
 
+/* Wire-envelope format versions; the byte at payload offset 2. */
+#define SIGIL_FORMAT_V0 0x00u
+#define SIGIL_FORMAT_V01 0x01u
+#define SIGIL_FORMAT_CURRENT SIGIL_FORMAT_V01
+
 /* 1 if seed is 8..32 characters from the seed alphabet, else 0. */
 int sigil_seed_valid(const uint8_t *seed, size_t len);
 
-/* Derive encryption and MAC keys from a valid seed. Returns 0 or -1. */
+/* Derive encryption and MAC keys with the current format's KDF. */
 int sigil_derive_keys(const uint8_t *seed, size_t len,
                       uint8_t k_enc[SIGIL_KEY_SIZE],
                       uint8_t k_mac[SIGIL_KEY_SIZE]);
+
+/* Derive keys for an explicit envelope format version (0x00 or 0x01).
+   Unknown versions and invalid seeds return -1. */
+int sigil_derive_keys_version(const uint8_t *seed, size_t len,
+                              uint8_t version,
+                              uint8_t k_enc[SIGIL_KEY_SIZE],
+                              uint8_t k_mac[SIGIL_KEY_SIZE]);
 
 /* Fill buf from the OS cryptographically secure random source. */
 int sigil_random_bytes(uint8_t *buf, size_t n);

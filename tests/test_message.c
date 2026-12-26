@@ -16,6 +16,59 @@ static void check(int cond, const char *what) {
     }
 }
 
+/* Build a pair-encoded envelope with an explicit header version and KDF. */
+static char *make_envelope(uint8_t header_version, uint8_t kdf_version,
+                           const uint8_t *seed, size_t seed_len,
+                           const uint8_t nonce[SIGIL_NONCE_SIZE],
+                           const uint8_t *plain, size_t plain_len,
+                           size_t *text_len) {
+    uint8_t k_enc[SIGIL_KEY_SIZE], k_mac[SIGIL_KEY_SIZE];
+    if (sigil_derive_keys_version(seed, seed_len, kdf_version,
+                                  k_enc, k_mac) != 0) {
+        return NULL;
+    }
+    size_t payload_len = SIGIL_OVERHEAD + plain_len;
+    uint8_t *payload = malloc(payload_len);
+    char *text = malloc(payload_len * 2u + 1u);
+    if (!payload || !text) {
+        free(payload);
+        free(text);
+        sigil_wipe(k_enc, sizeof k_enc);
+        sigil_wipe(k_mac, sizeof k_mac);
+        return NULL;
+    }
+
+    payload[0] = 'A';
+    payload[1] = 'S';
+    payload[2] = header_version;
+    memcpy(payload + 3, nonce, SIGIL_NONCE_SIZE);
+
+    sigil_stream st;
+    sigil_stream_init(&st, k_enc, k_mac, nonce);
+    if (sigil_stream_encrypt(&st, plain, plain_len,
+                             payload + SIGIL_HEADER_SIZE) != 0) {
+        free(payload);
+        free(text);
+        sigil_wipe(&st, sizeof st);
+        sigil_wipe(k_enc, sizeof k_enc);
+        sigil_wipe(k_mac, sizeof k_mac);
+        return NULL;
+    }
+    sigil_stream_tag(&st, payload + SIGIL_HEADER_SIZE + plain_len);
+
+    for (size_t i = 0; i < payload_len; i++) {
+        sigil_pair_encode(payload[i], text + 2u * i);
+    }
+    text[payload_len * 2u] = '\0';
+    *text_len = payload_len * 2u;
+
+    sigil_wipe(&st, sizeof st);
+    free(payload);
+    sigil_wipe(k_enc, sizeof k_enc);
+    sigil_wipe(k_mac, sizeof k_mac);
+    return text;
+}
+
 int main(void) {
     static const uint8_t seed[] = "Aa1_.xY9";
     static const uint8_t other_seed[] = "Bb2_.xY9";
@@ -32,6 +85,15 @@ int main(void) {
     for (size_t i = 0; i < ct_len; i++) {
         check(sigil_alpha_index((unsigned char)ct[i]) >= 0, "ciphertext alphabet");
     }
+
+    /* New ciphertext advertises the v0.1 format version. */
+    uint8_t version_byte = 0xff;
+    if (ct) {
+        check(sigil_pair_decode((unsigned char)ct[4], (unsigned char)ct[5],
+                                &version_byte) == 0,
+              "decode envelope version pair");
+    }
+    check(version_byte == SIGIL_FORMAT_CURRENT, "new envelope uses format 0x01");
 
     check(sigil_message_decrypt(seed, 8, ct, ct_len, &pt, &pt_len) == 0,
           "decrypt hello");
@@ -92,6 +154,63 @@ int main(void) {
     check(sigil_message_decrypt(seed, 8, "!!!!", 4, &pt, &pt_len) != 0,
           "invalid character rejected");
     free(ct);
+
+    /* Legacy v0 envelopes still decrypt with the same seed. */
+    uint8_t nonce[SIGIL_NONCE_SIZE];
+    for (unsigned i = 0; i < SIGIL_NONCE_SIZE; i++) nonce[i] = (uint8_t)i;
+    size_t old_len = 0;
+    char *old_ct = make_envelope(SIGIL_FORMAT_V0, SIGIL_FORMAT_V0,
+                                 seed, 8, nonce,
+                                 (const uint8_t *)"legacy hello", 12, &old_len);
+    check(old_ct != NULL, "build legacy v0 envelope");
+    if (old_ct) {
+        check(sigil_message_decrypt(seed, 8, old_ct, old_len, &pt, &pt_len) == 0,
+              "decrypt legacy v0 envelope");
+        check(pt && pt_len == 12 && memcmp(pt, "legacy hello", 12) == 0,
+              "legacy v0 plaintext round trip");
+        free(pt);
+        pt = NULL;
+        check(sigil_message_decrypt(other_seed, 8, old_ct, old_len,
+                                    &pt, &pt_len) != 0,
+              "legacy v0 envelope rejects wrong seed");
+        free(old_ct);
+    }
+
+    /* Version byte selects the KDF: mismatched or unknown versions fail closed. */
+    size_t bad_len = 0;
+    char *mismatch1 = make_envelope(SIGIL_FORMAT_V01, SIGIL_FORMAT_V0,
+                                    seed, 8, nonce,
+                                    (const uint8_t *)"hello", 5, &bad_len);
+    check(mismatch1 != NULL, "build version-1 header with legacy KDF");
+    if (mismatch1) {
+        check(sigil_message_decrypt(seed, 8, mismatch1, bad_len,
+                                    &pt, &pt_len) != 0,
+              "header version 1 does not accept legacy v0 tag");
+        check(pt == NULL, "version mismatch leaves no plaintext");
+        free(mismatch1);
+    }
+    char *mismatch0 = make_envelope(SIGIL_FORMAT_V0, SIGIL_FORMAT_V01,
+                                    seed, 8, nonce,
+                                    (const uint8_t *)"hello", 5, &bad_len);
+    check(mismatch0 != NULL, "build version-0 header with v0.1 KDF");
+    if (mismatch0) {
+        check(sigil_message_decrypt(seed, 8, mismatch0, bad_len,
+                                    &pt, &pt_len) != 0,
+              "header version 0 does not accept v0.1 tag");
+        check(pt == NULL, "legacy version mismatch leaves no plaintext");
+        free(mismatch0);
+    }
+    char *unknown = make_envelope(0x02u, SIGIL_FORMAT_V01,
+                                  seed, 8, nonce,
+                                  (const uint8_t *)"hello", 5, &bad_len);
+    check(unknown != NULL, "build unknown-version envelope");
+    if (unknown) {
+        check(sigil_message_decrypt(seed, 8, unknown, bad_len,
+                                    &pt, &pt_len) != 0,
+              "unknown envelope version rejected");
+        check(pt == NULL, "unknown version leaves no plaintext");
+        free(unknown);
+    }
 
     /* Empty message. */
     ct = NULL;

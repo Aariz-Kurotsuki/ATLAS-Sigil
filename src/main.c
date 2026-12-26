@@ -16,11 +16,12 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.2.0"
+#define SIGIL_VERSION "0.3.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
 #define SIGIL_CONTRACT 1
+#define SIGIL_CIPHER "sigil-core-v0.1"
 
 static void print_usage(FILE *out) {
     fprintf(out,
@@ -51,8 +52,8 @@ static int build_status_json(char *buf, size_t n) {
                      "{\"node\":\"%s\",\"contract\":%d,"
                      "\"version\":\"%s\",\"present\":true,"
                      "\"updated\":%lld,"
-                     "\"stage\":\"prototype\",\"cipher\":\"sigil-core-v0\"}",
-                     SIGIL_NODE, SIGIL_CONTRACT, SIGIL_VERSION, now);
+                     "\"stage\":\"prototype\",\"cipher\":\"%s\"}",
+                     SIGIL_NODE, SIGIL_CONTRACT, SIGIL_VERSION, now, SIGIL_CIPHER);
     return (r >= 0 && (size_t)r < n) ? 0 : -1;
 }
 
@@ -420,7 +421,7 @@ static int cmd_encrypt(const char *seed_path, const char *in_path,
     uint8_t header[SIGIL_HEADER_SIZE];
     header[0] = 'A';
     header[1] = 'S';
-    header[2] = 0x00;
+    header[2] = SIGIL_FORMAT_CURRENT;
     memcpy(header + 3, nonce, SIGIL_NONCE_SIZE);
 
     int ok = (write_pair_bytes(out.fd, header, sizeof header) == 0);
@@ -493,13 +494,14 @@ static int cmd_decrypt(const char *seed_path, const char *in_path,
 
     uint8_t k_enc[SIGIL_KEY_SIZE];
     uint8_t k_mac[SIGIL_KEY_SIZE];
+    memset(k_enc, 0, sizeof k_enc);
+    memset(k_mac, 0, sizeof k_mac);
     int rc = 1;
 
-    if (sigil_derive_keys(seed, seed_len, k_enc, k_mac) != 0) {
+    if (!sigil_seed_valid(seed, seed_len)) {
         fprintf(stderr, "atlas-sigil: seed rejected\n");
         goto done_seed;
     }
-    sigil_wipe(seed, sizeof seed);
 
     int in_fd = input_open(in_path);
     if (in_fd < 0) goto done_keys;
@@ -560,13 +562,22 @@ static int cmd_decrypt(const char *seed_path, const char *in_path,
             if (header_len < SIGIL_HEADER_SIZE) {
                 header[header_len++] = b;
                 if (header_len == SIGIL_HEADER_SIZE) {
+                    uint8_t version = header[2];
                     if (header[0] != 'A' || header[1] != 'S' ||
-                        header[2] != 0x00) {
+                        (version != SIGIL_FORMAT_V0 &&
+                         version != SIGIL_FORMAT_V01)) {
                         fprintf(stderr,
                                 "atlas-sigil: unsupported ciphertext format\n");
                         ok = 0;
                         break;
                     }
+                    if (sigil_derive_keys_version(seed, seed_len, version,
+                                                  k_enc, k_mac) != 0) {
+                        fprintf(stderr, "atlas-sigil: seed rejected\n");
+                        ok = 0;
+                        break;
+                    }
+                    sigil_wipe(seed, sizeof seed);
                     memcpy(nonce, header + 3, SIGIL_NONCE_SIZE);
                     sigil_stream_init(&st, k_enc, k_mac, nonce);
                     have_stream = 1;
@@ -757,9 +768,9 @@ int main(int argc, char **argv) {
            "contract: %d\n"
            "version: %s\n"
            "stage: prototype\n"
-           "cipher: sigil-core-v0\n"
+           "cipher: %s\n"
            "state: %s\n",
-           SIGIL_NODE, SIGIL_CONTRACT, SIGIL_VERSION,
+           SIGIL_NODE, SIGIL_CONTRACT, SIGIL_VERSION, SIGIL_CIPHER,
            published ? state : "unavailable");
     return 0;
 }

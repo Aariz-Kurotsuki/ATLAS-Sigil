@@ -8,7 +8,7 @@
 #include "message.h"
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.2.0"
+#define SIGIL_VERSION "0.3.0"
 #endif
 
 #if GLIB_CHECK_VERSION(2, 74, 0)
@@ -536,7 +536,7 @@ static void activate(GtkApplication *app, gpointer data) {
     GtkWidget *header = gtk_header_bar_new();
     gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
     gtk_header_bar_set_title(GTK_HEADER_BAR(header), "ATLAS-Sigil");
-    gtk_header_bar_set_subtitle(GTK_HEADER_BAR(header), "from-scratch authenticated encryption · v0 prototype");
+    gtk_header_bar_set_subtitle(GTK_HEADER_BAR(header), "from-scratch authenticated encryption · v0.1 prototype");
     gtk_style_context_add_class(gtk_widget_get_style_context(header), "sigil-header");
     gtk_window_set_titlebar(GTK_WINDOW(ui->window), header);
 
@@ -651,7 +651,7 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("Usage: atlas-sigil-gui\n"
-                   "Graphical front end for the ATLAS-Sigil v0 prototype.\n");
+                   "Graphical front end for the ATLAS-Sigil v0.1 prototype.\n");
             return 0;
         }
     }

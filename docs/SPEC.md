@@ -1,7 +1,9 @@
 # ATLAS-Sigil working specification
 
-**Status:** design v0 locked; prototype engine, CLI and GTK3 desktop GUI
-implemented and tested (unreviewed). Not for real secrets.
+**Status:** v0.1 working specification; prototype engine, CLI and GTK3 desktop
+GUI implemented and tested (unreviewed). New encryptions use format `0x01` and
+the v0.1 recipe; legacy `0x00` envelopes remain decryptable. Not for real
+secrets.
 
 ## 1. Roles
 
@@ -128,21 +130,81 @@ shuffle), so the core is a permutation. Keystream and tag use only the forward
 direction, so decryption never needs inverse rounds. No lookup tables and no
 data-dependent branches or indices.
 
-## 5. v0 engine (locked design, implemented in prototype)
+## 5. v0.1 engine (implemented in prototype)
 
 ### 5.1 Seed to keys
 
-- Seed bytes `s[0..len-1]`, `8 <= len <= 32`.
-- Absorbed message `M = [len] || s` (1 + len bytes).
+Both format versions absorb `M = [len] || s` (`1 + len` bytes,
+`8 <= len <= 32`) in zero-padded 32-byte blocks: starting from the version's
+IV, for each block `state = core(state XOR block)`. The envelope version
+selects which key derivation runs.
+
+#### Legacy v0 KDF (format version 0x00)
+
 - `IV_KDF` = 32-byte ASCII `atlas-sigil-v0-kdf-iv`, padded with zero bytes.
-- Start `state = IV_KDF`. Split `M` into 32-byte blocks; the final block is
-  zero-padded. For each block: `state = core(state XOR block)`.
+- Start `state = IV_KDF` and absorb `M` as above.
 - `LABEL_ENC` = 32-byte ASCII `atlas-sigil-v0-enc`, zero-padded.
 - `LABEL_MAC` = 32-byte ASCII `atlas-sigil-v0-mac`, zero-padded.
 - `K_enc = core(state XOR LABEL_ENC)` and `K_mac = core(state XOR LABEL_MAC)`.
 
-This is a fast seed-stretching step, not a slow password KDF. Security of the
-prototype is bounded by the seed entropy.
+This path is kept only so legacy `0x00` ciphertext still decrypts. It is used
+by neither new encryptions nor format `0x01` decryption.
+
+#### v0.1 seed-driven recipe (format version 0x01)
+
+`0x01` is the Candidate C recipe. It keeps the same seed absorption, then
+executes one instruction per seed character in two passes. `alpha_index(c)` is
+the character's position `0..83` in the seed alphabet; `state[i]` is a byte of
+the 32-byte state.
+
+`lane_op(state, op, operand, step)` changes the state as follows:
+
+- Select 64-bit little-endian lanes `a = operand mod 4` and
+  `b = floor(operand / 4) mod 4`; if `a == b`, set `b = (a + 1) mod 4` so a
+  swap always touches two distinct lanes. Let `x`, `y` be the lane values.
+- `c = (0x9E3779B97F4A7C15 × (step + 1) + 0xD1B54A32D192ED03 × (operand + 1)) mod 2^64`.
+- Run the fixed opcode `op mod 8`:
+
+| Opcode | Instruction |
+| ---: | --- |
+| 0 | `x = x XOR c` |
+| 1 | `x = x + c` |
+| 2 | `x = rotl64(x, (operand mod 63) + 1) XOR c` |
+| 3 | `x = x XOR y` |
+| 4 | `x = x + (rotr64(y, 17) XOR c)` |
+| 5 | swap `x` and `y` |
+| 6 | `state = core(state)` (whole-state mix; done) |
+| 7 | `x = x XOR (rotl64(y, 29) + c)` |
+
+- Except for opcode 6, store `x` and `y` back into lanes `a` and `b`.
+- All additions in these instructions are modulo `2^64`.
+
+Recipe:
+
+1. `IV_RECIPE` = 32-byte ASCII `atlas-sigil-recipe-v1-iv`, zero-padded. Start
+   `state = IV_RECIPE` and absorb `M` as above.
+2. **Forward pass**, `i = 0..len-1` with `idx = alpha_index(s[i])`:
+   `lane_op(state, (idx + i) mod 8, floor(idx / 8) + i, step = i)`.
+   After every odd `i` (0-based), `state = core(state)`. After the pass, one
+   more `state = core(state)`.
+3. **Reverse pass**, `k = 0..len-1` and `i = len - 1 - k` with
+   `idx = alpha_index(s[i])`:
+   - `x = idx XOR state[(13k + 1) mod 32]`
+   - `operand = floor(idx / 8) XOR (state[(5k + 7) mod 32] AND 3)`
+   - `lane_op(state, x mod 8, operand, step = i + 64)`
+   - After every odd `k`, `state = core(state)`. After the pass, one more
+     `state = core(state)`.
+4. Domain-separated output keys:
+   - `LABEL_ENC` = 32-byte ASCII `atlas-sigil-v0.1-enc`, zero-padded.
+   - `LABEL_MAC` = 32-byte ASCII `atlas-sigil-v0.1-mac`, zero-padded.
+   - `K_enc = core(state XOR LABEL_ENC)` and
+     `K_mac = core(state XOR LABEL_MAC)`.
+
+The recipe is public and deterministic: the same seed always yields the same
+keys, and every instruction is part of the chain. The opcode table is fixed and
+bounded by the 32-character seed limit, so there is no secret-dependent
+unbounded work. This is still a fast key derivation, not a slow password KDF.
+Security of the prototype is bounded by the seed entropy.
 
 ### 5.2 Nonce and keystream
 
@@ -177,14 +239,17 @@ Binary payload, before pair encoding:
 ```text
 offset  size  field
 0       2     magic "AS"
-2       1     version 0x00
+2       1     version: 0x00 legacy v0, 0x01 v0.1
 3       16    nonce
 19      N     ciphertext
 19+N    16    tag
 ```
 
-A decoded payload shorter than 35 bytes is rejected. Total payload length is
-35 + N.
+New encryptions write version `0x01`. The decoder accepts `0x00` and `0x01`,
+uses the matching key derivation from section 5.1, and rejects unknown
+versions before releasing plaintext. A version/format mismatch still fails
+authentication. A decoded payload shorter than 35 bytes is rejected. Total
+payload length is 35 + N.
 
 Text output is the payload encoded with the pair mapping (2 characters per
 byte, no separators required). Decoder skips ASCII whitespace and rejects any
@@ -234,8 +299,11 @@ other invalid character or pair.
 ### 5.7 Prototype limits
 
 - The KDF is fast and the seed is short; brute-force resistance is weak.
+- v0.1 changes key derivation only. The keystream construction is unchanged
+  from v0; the known-plaintext limitation identified in v0 is not claimed to be
+  fixed by v0.1.
 - Not audited, not constant-time everywhere, no fuzzing or side-channel review
-  yet. Treat v0 as a teaching prototype.
+  yet. Treat v0.1 as a teaching prototype.
 
 ## 6. Guardrails
 
