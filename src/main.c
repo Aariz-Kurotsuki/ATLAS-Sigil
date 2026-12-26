@@ -311,7 +311,7 @@ static int output_open(sigil_output *o, const char *path, int decrypt_stdio) {
 }
 
 static void output_abort(sigil_output *o) {
-    if (o->fd >= 0 && o->fd != STDOUT_FILENO) (void)close(o->fd);
+    if (o->kind != 0 && o->fd >= 0) (void)close(o->fd);
     if (o->tmp_path) {
         (void)unlink(o->tmp_path);
         free(o->tmp_path);
@@ -377,9 +377,23 @@ static int output_commit(sigil_output *o) {
     return rc;
 }
 
+/* Always return an owned descriptor >= 3, including for stdin ("-" or omitted).
+ * This keeps input_close() unambiguous even when the process starts with fd 0
+ * closed and open()/dup() hands out low descriptor numbers. */
 static int input_open(const char *path) {
-    if (!path || strcmp(path, "-") == 0) return STDIN_FILENO;
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd;
+    if (!path || strcmp(path, "-") == 0) {
+        fd = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
+    } else {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0 && fd <= STDERR_FILENO) {
+            int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+            int saved = errno;
+            (void)close(fd);
+            fd = moved;
+            if (fd < 0) errno = saved;
+        }
+    }
     if (fd < 0) {
         fprintf(stderr, "atlas-sigil: cannot open input: %s\n",
                 strerror(errno));
@@ -388,7 +402,7 @@ static int input_open(const char *path) {
 }
 
 static void input_close(int fd) {
-    if (fd >= 0 && fd != STDIN_FILENO) (void)close(fd);
+    if (fd >= 0) (void)close(fd);
 }
 
 static int write_pair_bytes(int fd, const uint8_t *bytes, size_t n) {
@@ -696,6 +710,10 @@ done_seed:
 
 static int read_small_file(const char *what, const char *path, uint8_t *buf,
                            size_t cap, size_t *len_out) {
+    if (!what || !path || !buf || !len_out || cap == 0) {
+        fprintf(stderr, "atlas-sigil: invalid file read request\n");
+        return -1;
+    }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         fprintf(stderr, "atlas-sigil: cannot open %s: %s\n", what, strerror(errno));
@@ -971,14 +989,9 @@ static int cmd_seal(int argc, char **argv) {
     err[0] = '\0';
     if (sg2_seal_fd(in_fd, out.fd, &opt, rnd, rnd_len, err, sizeof err) != 0) {
         fprintf(stderr, "atlas-sigil: seal failed: %s\n", err[0] ? err : "I/O error");
-        output_abort(&out);
-        have_out = 0;
         goto cleanup;
     }
-    if (output_commit(&out) != 0) {
-        have_out = 0;
-        goto cleanup;
-    }
+    if (output_commit(&out) != 0) goto cleanup;
     have_out = 0;
     rc = 0;
 cleanup:
@@ -1056,14 +1069,11 @@ static int cmd_open(int argc, char **argv) {
     err[0] = '\0';
     if (sg2_open_fd(in_fd, out.fd, &opt, err, sizeof err) != 0) {
         fprintf(stderr, "atlas-sigil: open failed: %s\n", err[0] ? err : "I/O error");
-        output_abort(&out);
-        have_out = 0;
         goto cleanup;
     }
-    if (output_commit(&out) != 0) {
-        have_out = 0;
-        goto cleanup;
-    }
+    /* output_commit either publishes the staged plaintext or cleans it up
+     * itself; a later output_abort from cleanup is a safe no-op. */
+    if (output_commit(&out) != 0) goto cleanup;
     have_out = 0;
     rc = 0;
 cleanup:
@@ -1143,14 +1153,9 @@ static int cmd_sign(int argc, char **argv) {
     have_out = 1;
     if (write_all(out.fd, sigfile, sizeof sigfile) != 0) {
         fprintf(stderr, "atlas-sigil: output write failed: %s\n", strerror(errno));
-        output_abort(&out);
-        have_out = 0;
         goto cleanup;
     }
-    if (output_commit(&out) != 0) {
-        have_out = 0;
-        goto cleanup;
-    }
+    if (output_commit(&out) != 0) goto cleanup;
     have_out = 0;
     rc = 0;
 cleanup:

@@ -338,7 +338,9 @@ atlas-sigil --help
 - **Not formally verified.** Constant-time discipline exists in places (tag
   compare, X25519/Ed25519 field/scalar routines, ML-KEM comparison/select),
   but there is no formal side-channel audit; compilers, CPU caches and the
-  Argon2id memory access pattern are not analysed here.
+  Argon2id memory access pattern are not analysed here. See
+  [HARDENING.md](HARDENING.md) for the M8 sanitizer, fuzz, static-analysis
+  and constant-time review notes.
 - **Legacy v0/v0.1 is weak by design** (short seed alphabet, fast KDF,
   custom permutation). It is retained only for compatibility.
 - **Passphrase strength still matters** in seed mode even with Argon2id; the

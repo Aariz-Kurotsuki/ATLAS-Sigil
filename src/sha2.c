@@ -96,7 +96,9 @@ void sg_sha256_init(sg_sha256_ctx *c) {
 
 void sg_sha256_update(sg_sha256_ctx *c, const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
-    if (!c || (!p && len != 0)) return;
+    if (!c) return;
+    if (len == 0) return; /* avoids zero-length memcpy from a NULL data pointer */
+    if (!p) return;
     c->total += (uint64_t)len;
     if (c->buflen) {
         size_t want = 64u - c->buflen;
@@ -171,7 +173,9 @@ void sg_sha512_init(sg_sha512_ctx *c) {
 void sg_sha512_update(sg_sha512_ctx *c, const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
     uint64_t n = (uint64_t)len;
-    if (!c || (!p && len != 0)) return;
+    if (!c) return;
+    if (len == 0) return; /* avoids zero-length memcpy from a NULL data pointer */
+    if (!p) return;
     if (c->lo > UINT64_MAX - n) c->hi++;
     c->lo += n;
     if (c->buflen) {
@@ -371,9 +375,11 @@ int sg_hkdf_sha512(const void *salt, size_t saltlen,
 
 int sg_ct_equal(const void *a, const void *b, size_t n) {
     const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;
-    unsigned char d = 0;
+    volatile unsigned char d = 0;
     size_t i;
     if (!a || !b) return -1;
-    for (i = 0; i < n; i++) d |= (unsigned char)(x[i] ^ y[i]);
+    /* volatile accumulator keeps the loop from being shortened or turned
+     * into a libc memcmp() with early exit by the optimizer. */
+    for (i = 0; i < n; i++) d = (unsigned char)(d | (x[i] ^ y[i]));
     return d == 0 ? 0 : -1;
 }

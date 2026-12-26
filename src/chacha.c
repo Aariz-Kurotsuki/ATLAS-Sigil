@@ -235,9 +235,11 @@ void sg_poly1305(const uint8_t key[32], const uint8_t *msg, size_t len, uint8_t 
 }
 
 static int ct_equal(const uint8_t *a, const uint8_t *b, size_t n) {
-    unsigned char d = 0;
+    /* volatile accumulator keeps the compare branch-free and prevents the
+     * compiler from substituting an early-exit memcmp(). */
+    volatile unsigned char d = 0;
     size_t i;
-    for (i = 0; i < n; i++) d |= (unsigned char)(a[i] ^ b[i]);
+    for (i = 0; i < n; i++) d = (unsigned char)(d | (a[i] ^ b[i]));
     return d == 0;
 }
 

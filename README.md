@@ -67,7 +67,8 @@ read [docs/CRYPTO.md](docs/CRYPTO.md).
 ```sh
 make                 # ./atlas-sigil and, when GTK3 dev files exist, ./atlas-sigil-gui
 make gui             # build only the GTK3 desktop app (clear error if GTK3 is missing)
-make test            # primitive vectors, v2 library, legacy CLI/GUI checks, v2 CLI script
+make test            # primitive vectors, v2 library + fuzz checks, legacy CLI/GUI checks, v2 CLI script
+make sanitize        # ASan + UBSan run of the whole test suite (run make clean afterwards)
 make install         # ~/.local/bin + desktop entry + icon (PREFIX overridable)
 make clean
 ```
@@ -169,6 +170,7 @@ launcher with the absolute installed binary path.
   test-vector provenance, CLI summary, honest limits.
 - [docs/SPEC.md](docs/SPEC.md) — legacy v0/v0.1 working specification, plus a
   v2 overview and CLI section.
+- [docs/HARDENING.md](docs/HARDENING.md) — M8 sanitizer, fuzz, static-analysis and constant-time review notes.
 - [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model.
 - [docs/ROADMAP.md](docs/ROADMAP.md) — night-shift milestones M1–M10.
 - [docs/NIGHT_CHECKPOINT.md](docs/NIGHT_CHECKPOINT.md) — live progress notes.

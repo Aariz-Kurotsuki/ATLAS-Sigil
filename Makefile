@@ -86,9 +86,12 @@ tests/test_curve: tests/test_curve.c src/curve25519.c src/curve25519.h src/sha2.
 tests/test_sigil2: tests/test_sigil2.c $(CRYPTO_SRC) $(CRYPTO_HDR)
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_sigil2.c $(CRYPTO_SRC) $(LDFLAGS)
 
+tests/test_sigil2_fuzz: tests/test_sigil2_fuzz.c $(CRYPTO_SRC) $(CRYPTO_HDR)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_sigil2_fuzz.c $(CRYPTO_SRC) $(LDFLAGS)
+
 test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message \
       tests/test_sha2 tests/test_keccak tests/test_chacha tests/test_blake2b tests/test_argon2 \
-      tests/test_mlkem tests/test_curve tests/test_sigil2
+      tests/test_mlkem tests/test_curve tests/test_sigil2 tests/test_sigil2_fuzz
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
@@ -101,18 +104,28 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 	./tests/test_mlkem
 	./tests/test_curve
 	./tests/test_sigil2
+	./tests/test_sigil2_fuzz
 	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
 	./tests/test_v2_cli.sh ./atlas-sigil
 	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \
 	else echo "atlas-sigil GUI argument tests: skipped (GUI not built)"; fi
 
+# AddressSanitizer + UndefinedBehaviorSanitizer run of the whole suite.
+# Leaves sanitizer-built binaries; run "make clean" before a normal build.
+SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g
+sanitize:
+	$(MAKE) clean
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	$(MAKE) test CFLAGS="$(SAN_FLAGS)" LDFLAGS="-fsanitize=address,undefined"
+
 clean:
 	rm -f atlas-sigil atlas-sigil-gui tests/test_core tests/test_codec \
 	      tests/test_engine tests/test_message tests/test_sha2 \
 	      tests/test_keccak tests/test_chacha tests/test_blake2b \
 	      tests/test_argon2 tests/test_curve tests/test_mlkem \
-	      tests/test_sigil2 *.o
+	      tests/test_sigil2 tests/test_sigil2_fuzz *.o
 
 install: atlas-sigil $(INSTALL_GUI_DEPS)
 	install -d "$(DESTDIR)$(BINDIR)"
@@ -151,4 +164,4 @@ uninstall:
 	  fi; \
 	fi
 
-.PHONY: all gui test clean install uninstall
+.PHONY: all gui test sanitize clean install uninstall
