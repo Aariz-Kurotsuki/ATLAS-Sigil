@@ -34,7 +34,11 @@ ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}
 Rules:
 
 - The seed is case-sensitive and may use any mix of the four classes.
-- Any non-empty seed is accepted; tests will use long random seeds.
+- **Prototype seed size (kept low for now):** generated seeds are **8
+  characters** (~51 bits); accepted length is **8–32 characters**. This is a
+  prototype setting, not a final security claim.
+- A low seed is easy to brute-force. It is for learning and testing only and
+  must never protect real secrets; a final version will need a longer seed.
 - Random seed generation selects uniformly over all 84 characters (rejection
   sampling to avoid modulo bias).
 - The seed is secret: never printed in errors, logs, argv or status files.
@@ -70,7 +74,8 @@ decided yet**.
 ## 4. Still to decide
 
 - The byte-to-pair encode table and its inverse.
-- Seed-to-key derivation.
+- Seed-to-key derivation (a low seed is stretched to a full internal working
+  key, so the engine always works on a fixed-size key).
 - Cipher structure, rounds and key schedule.
 - Nonce/IV handling and authentication tag.
 - File/header format and CLI commands.
