@@ -39,8 +39,9 @@ principles; claims of security require evidence and review, never confidence.
   everything; no polling.
 - **Safest:** validate every length and index; overflow-checked arithmetic;
   bounded allocations; atomic writes.
-- **Lightest:** C99 + libc/POSIX; no frameworks; source readable in one
-  sitting.
+- **Lightest:** C99 + libc/POSIX for the engine and CLI; optional native GTK3
+  desktop front end with no Electron/WebEngine or bundled runtime; source
+  readable in one sitting.
 - **Unique:** a compact, self-contained, from-scratch cipher suite and file
   format designed for the ATLAS constellation, with a teaching-grade
   derivation notebook and deterministic self-tests.
@@ -58,7 +59,10 @@ principles; claims of security require evidence and review, never confidence.
   handling, streaming keystream, authentication tag, fail-closed decryption.
 - **M4 File format and CLI (v0 done):** `encrypt`/`decrypt` commands with
   pair codec, `--seed-file`, atomic outputs and CLI negative tests.
-- **M5 Review and integration (current):** adversarial review, fuzzing,
+- **M5 Desktop GUI (v0 done):** native GTK3 front end linked directly to the
+  engine, with seed generation, encrypt/decrypt tabs, clipboard actions,
+  binary-plaintext hex display, desktop launcher and icon.
+- **M6 Review and integration (current):** adversarial review, fuzzing,
   side-channel and format review, longer seeds / slow KDF, optional ATEX/Lyra
   hook.
 

@@ -114,6 +114,27 @@ int sigil_random_bytes(uint8_t *buf, size_t n) {
     return 0;
 }
 
+int sigil_random_seed(uint8_t out[SIGIL_SEED_MAX], size_t len) {
+    if (!out || len < SIGIL_SEED_MIN || len > SIGIL_SEED_MAX) return -1;
+    const size_t alpha_len = 84u;
+    size_t pos = 0;
+    while (pos < len) {
+        uint8_t buf[32];
+        if (sigil_random_bytes(buf, sizeof buf) != 0) {
+            sigil_wipe(buf, sizeof buf);
+            return -1;
+        }
+        for (size_t i = 0; i < sizeof buf && pos < len; i++) {
+            /* 252 = 84 * 3, so rejecting >= 252 removes modulo bias. */
+            if (buf[i] < 252u) {
+                out[pos++] = (uint8_t)SEED_ALPHA[buf[i] % alpha_len];
+            }
+        }
+        sigil_wipe(buf, sizeof buf);
+    }
+    return 0;
+}
+
 static void ks_block(const uint8_t k_enc[32], const uint8_t nonce[16],
                      uint64_t counter, uint8_t out[32]) {
     uint8_t block[32];

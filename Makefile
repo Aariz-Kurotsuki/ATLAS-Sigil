@@ -1,8 +1,11 @@
-# ATLAS-Sigil - from-scratch cryptography node (foundation)
+# ATLAS-Sigil - from-scratch cryptography node
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share
+APPDIR ?= $(DATADIR)/applications
+ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/apps
 
 VERSION := 0.2.0
 
@@ -11,13 +14,35 @@ WARN := -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes \
 BASEFLAGS := -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -O2 -g
 CFLAGS ?=
 
-all: atlas-sigil
+GTK_CFLAGS := $(shell $(PKG_CONFIG) --cflags gtk+-3.0 2>/dev/null)
+GTK_LIBS := $(shell $(PKG_CONFIG) --libs gtk+-3.0 2>/dev/null)
+HAVE_GTK3 := $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
 
 CORE_SRC := src/core.c
 ENGINE_SRC := src/engine.c src/codec.c $(CORE_SRC)
+ENGINE_HDR := src/core.h src/codec.h src/engine.h
+MESSAGE_SRC := src/message.c
+MESSAGE_HDR := src/message.h
 
-atlas-sigil: src/main.c $(ENGINE_SRC) src/core.h src/codec.h src/engine.h
+ifeq ($(HAVE_GTK3),1)
+all: atlas-sigil atlas-sigil-gui
+INSTALL_GUI_DEPS := atlas-sigil-gui
+else
+all: atlas-sigil
+INSTALL_GUI_DEPS :=
+endif
+
+atlas-sigil: src/main.c $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c $(ENGINE_SRC) $(LDFLAGS)
+
+atlas-sigil-gui: src/gui.c $(MESSAGE_SRC) $(ENGINE_SRC) $(MESSAGE_HDR) $(ENGINE_HDR)
+ifeq ($(HAVE_GTK3),1)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) $(GTK_CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/gui.c $(MESSAGE_SRC) $(ENGINE_SRC) $(GTK_LIBS) $(LDFLAGS)
+else
+	@echo "atlas-sigil-gui needs GTK3 development files (pkg-config gtk+-3.0)." >&2; exit 1
+endif
+
+gui: atlas-sigil-gui
 
 tests/test_core: tests/test_core.c $(CORE_SRC) src/core.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_core.c $(CORE_SRC) $(LDFLAGS)
@@ -25,24 +50,58 @@ tests/test_core: tests/test_core.c $(CORE_SRC) src/core.h
 tests/test_codec: tests/test_codec.c src/codec.c src/codec.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_codec.c src/codec.c $(LDFLAGS)
 
-tests/test_engine: tests/test_engine.c $(ENGINE_SRC) src/core.h src/codec.h src/engine.h
+tests/test_engine: tests/test_engine.c $(ENGINE_SRC) $(ENGINE_HDR)
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_engine.c $(ENGINE_SRC) $(LDFLAGS)
 
-test: atlas-sigil tests/test_core tests/test_codec tests/test_engine
+tests/test_message: tests/test_message.c $(MESSAGE_SRC) $(ENGINE_SRC) $(MESSAGE_HDR) $(ENGINE_HDR)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_message.c $(MESSAGE_SRC) $(ENGINE_SRC) $(LDFLAGS)
+
+test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
+	./tests/test_message
 	./tests/test_cli.sh ./atlas-sigil
 	./tests/test_sigil.sh ./atlas-sigil
+	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \
+	else echo "atlas-sigil GUI argument tests: skipped (GUI not built)"; fi
 
 clean:
-	rm -f atlas-sigil tests/test_core tests/test_codec tests/test_engine *.o
+	rm -f atlas-sigil atlas-sigil-gui tests/test_core tests/test_codec \
+	      tests/test_engine tests/test_message *.o
 
-install: atlas-sigil
+install: atlas-sigil $(INSTALL_GUI_DEPS)
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 0755 atlas-sigil "$(DESTDIR)$(BINDIR)/atlas-sigil"
+ifeq ($(HAVE_GTK3),1)
+	install -m 0755 atlas-sigil-gui "$(DESTDIR)$(BINDIR)/atlas-sigil-gui"
+	install -d "$(DESTDIR)$(APPDIR)" "$(DESTDIR)$(ICONDIR)"
+	install -m 0644 data/atlas-sigil.desktop "$(DESTDIR)$(APPDIR)/atlas-sigil.desktop"
+	install -m 0644 data/atlas-sigil.svg "$(DESTDIR)$(ICONDIR)/atlas-sigil.svg"
+	@if [ -z "$(DESTDIR)" ]; then \
+	  if command -v update-desktop-database >/dev/null 2>&1; then \
+	    update-desktop-database "$(APPDIR)" >/dev/null 2>&1 || true; \
+	  fi; \
+	  if command -v gtk-update-icon-cache >/dev/null 2>&1; then \
+	    gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null 2>&1 || true; \
+	  fi; \
+	fi
+else
+	@echo "Skipping GUI install: GTK3 development files not found."
+endif
 
 uninstall:
-	rm -f "$(DESTDIR)$(BINDIR)/atlas-sigil"
+	rm -f "$(DESTDIR)$(BINDIR)/atlas-sigil" \
+	      "$(DESTDIR)$(BINDIR)/atlas-sigil-gui" \
+	      "$(DESTDIR)$(APPDIR)/atlas-sigil.desktop" \
+	      "$(DESTDIR)$(ICONDIR)/atlas-sigil.svg"
+	@if [ -z "$(DESTDIR)" ]; then \
+	  if command -v update-desktop-database >/dev/null 2>&1; then \
+	    update-desktop-database "$(APPDIR)" >/dev/null 2>&1 || true; \
+	  fi; \
+	  if command -v gtk-update-icon-cache >/dev/null 2>&1; then \
+	    gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null 2>&1 || true; \
+	  fi; \
+	fi
 
-.PHONY: all test clean install uninstall
+.PHONY: all gui test clean install uninstall

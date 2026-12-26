@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ATLAS-Sigil
+GenericName=Encryption Tool
+Comment=From-scratch authenticated encryption (v0 prototype)
+Exec=atlas-sigil-gui
+TryExec=atlas-sigil-gui
+Icon=atlas-sigil
+Terminal=false
+Categories=System;Security;
+StartupNotify=true
+StartupWMClass=atlas-sigil-gui

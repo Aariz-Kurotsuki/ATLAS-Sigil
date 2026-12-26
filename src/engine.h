@@ -23,6 +23,9 @@ int sigil_derive_keys(const uint8_t *seed, size_t len,
 /* Fill buf from the OS cryptographically secure random source. */
 int sigil_random_bytes(uint8_t *buf, size_t n);
 
+/* Generate len uniformly random seed characters (8..32). Returns 0 or -1. */
+int sigil_random_seed(uint8_t out[SIGIL_SEED_MAX], size_t len);
+
 typedef struct {
     uint8_t k_enc[SIGIL_KEY_SIZE];
     uint8_t k_mac[SIGIL_KEY_SIZE];

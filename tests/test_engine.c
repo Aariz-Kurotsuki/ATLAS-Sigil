@@ -168,6 +168,15 @@ int main(void) {
     sigil_stream_tag(&ts, t_tag);
     check(sigil_tag_equal(t_tag, tag) == 0, "wrong seed rejected");
 
+    /* Random seed generation: length, charset, and non-constant output. */
+    uint8_t rseed[32], rseed2[32];
+    check(sigil_random_seed(rseed, 8) == 0, "random seed 8");
+    check(sigil_seed_valid(rseed, 8) == 1, "random seed is valid");
+    check(sigil_random_seed(rseed2, 8) == 0, "random seed 8 again");
+    check(memcmp(rseed, rseed2, 8) != 0, "random seeds differ");
+    check(sigil_random_seed(rseed, 7) != 0, "random seed too short rejected");
+    check(sigil_random_seed(rseed, 33) != 0, "random seed too long rejected");
+
     if (failures) {
         fprintf(stderr, "engine tests: %d failure(s)\n", failures);
         return 1;

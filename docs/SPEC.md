@@ -1,7 +1,7 @@
 # ATLAS-Sigil working specification
 
-**Status:** design v0 locked; prototype engine implemented and tested
-(unreviewed). Not for real secrets.
+**Status:** design v0 locked; prototype engine, CLI and GTK3 desktop GUI
+implemented and tested (unreviewed). Not for real secrets.
 
 ## 1. Roles
 
@@ -205,7 +205,30 @@ other invalid character or pair.
   partial prefix if an I/O error occurs; decrypting to stdout releases
   nothing until the tag verifies.
 
-### 5.6 Prototype limits
+### 5.6 Desktop GUI (implemented in prototype)
+
+- Binary `atlas-sigil-gui` is a native GTK3 front end linked directly against
+  the Sigil engine through `src/message.c`; it never shells out to the CLI.
+- The seed card accepts 8–32 characters from the 84-character seed alphabet
+  and hides the entry by default. **Show** toggles visibility, **Random**
+  generates 8 uniformly random seed characters from the OS random source, and
+  **Copy** copies the seed. The seed stays in process memory and is never
+  passed in argv or written to logs or status files.
+- **Encrypt** takes plaintext text, encrypts with a fresh random nonce and
+  shows pair-encoded ciphertext. **Copy ciphertext** copies it and **Send to
+  Decrypt** moves it to the Decrypt tab.
+- **Decrypt** accepts ciphertext with ASCII whitespace, verifies the tag before
+  showing anything, and rejects a wrong seed, tampering or truncation
+  fail-closed. Valid UTF-8 plaintext is shown as text; other bytes are shown
+  as a labelled hex view and the copy action copies that hex representation.
+- `Ctrl+Enter` runs the action for the active tab. GUI and CLI share the same
+  wire envelope, so ciphertext is interoperable in both directions.
+- Desktop packaging lives in `data/atlas-sigil.desktop` and
+  `data/atlas-sigil.svg`. `make install` installs the GUI and launcher when
+  GTK3 is available, and otherwise installs only the CLI.
+- The GUI displays the prototype warning on every window.
+
+### 5.7 Prototype limits
 
 - The KDF is fast and the seed is short; brute-force resistance is weak.
 - Not audited, not constant-time everywhere, no fuzzing or side-channel review

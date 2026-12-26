@@ -1,10 +1,17 @@
 # ATLAS-Sigil
 
-**ATLAS-Sigil** (`atlas-sigil`) is the ATLAS constellation's from-scratch
-cryptography project. It exists to understand and build encryption, decryption
-and authentication from first principles — every byte, round, padding rule,
+**ATLAS-Sigil** is the ATLAS constellation's from-scratch cryptography
+project. It exists to understand and build encryption, decryption and
+authentication from first principles — every byte, round, padding rule,
 nonce and failure path owned and proven by us, not wrapped around a borrowed
 cipher.
+
+It ships as two front ends over the same engine:
+
+- **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
+  everyday encryption and decryption without commands.
+- **ATLAS-Sigil CLI** (`atlas-sigil`) — a small C99 command-line tool for
+  scripts, pipes and files.
 
 > **Stage: v0 prototype (unreviewed).** Encryption, decryption and
 > authentication work end-to-end for experiments. The cipher is custom, the
@@ -17,18 +24,55 @@ Cryptography is one of the highest-risk areas in software: a wrong bit can
 silently destroy confidentiality. ATLAS-Sigil is deliberately small, readable
 and test-first, and follows the ATLAS standard: fastest without lies, safest
 without exceptions, lightest without bloat, unique in design and written from
-scratch.
+scratch. The engine and CLI need only C99, libc and POSIX; the optional desktop
+front end uses the native GTK3 already present on the ATLAS desktop — no
+Electron, WebEngine or bundled runtime.
 
 ## Build, test, install
 
 ```sh
-make                 # builds ./atlas-sigil (C99, libc + POSIX only)
-make test            # core, codec, engine, CLI and status tests
-make install         # ~/.local/bin/atlas-sigil (PREFIX overridable)
+make                 # builds ./atlas-sigil and, when GTK3 dev files exist, ./atlas-sigil-gui
+make gui             # build only the GTK3 desktop app (clear error if GTK3 is missing)
+make test            # core, codec, engine, message, CLI, status and GUI argument tests
+make install         # ~/.local/bin + desktop entry + icon (PREFIX overridable)
 make clean
 ```
 
-## Usage
+If GTK3 development files are not installed, `make` still builds the CLI and
+`make install` skips the GUI; `make gui` reports the missing dependency.
+
+## Desktop app
+
+```sh
+./atlas-sigil-gui    # or launch "ATLAS-Sigil" from the menu after make install
+```
+
+- **Seed card:** type or paste 8–32 characters from the 84-character seed
+  alphabet, or press **Random** for a fresh 8-character seed. The seed is
+  hidden by default; **Show** reveals it and **Copy** copies it. The seed is
+  kept in process memory and is never placed in argv, logs or status files.
+- **Encrypt tab:** enter plaintext, press **Encrypt** (or `Ctrl+Enter`), then
+  **Copy ciphertext** or **Send to Decrypt**. Every encryption uses a fresh
+  random nonce, so encrypting the same message twice gives different text.
+- **Decrypt tab:** paste ciphertext (line breaks and spaces are ignored), press
+  **Decrypt** (or `Ctrl+Enter`). A wrong seed, changed character or truncated
+  text fails closed with no plaintext shown.
+- **Binary plaintext:** when decrypted bytes are not valid UTF-8 text, the GUI
+  shows a hex view and the copy button becomes **Copy hex**. The CLI can
+  encrypt arbitrary binary input; the GUI decrypts and displays it.
+- **Prototype warning:** the GUI repeats that this is a custom v0 cipher with a
+  short seed and must not be used for real secrets.
+
+The GUI calls the project's in-memory message API directly; it does **not**
+shell out to the CLI. GUI and CLI share the same wire format, so messages
+encrypted in one can be decrypted by the other.
+
+```sh
+atlas-sigil-gui --version
+atlas-sigil-gui --help
+```
+
+## CLI
 
 ```sh
 printf 'Aa1_.xY9\n' > seed.txt
@@ -64,8 +108,8 @@ ATLAS family contract: `$ATLAS_CACHE_DIR`, else `$XDG_CACHE_HOME`, else
 ## Design
 
 - [docs/SPEC.md](docs/SPEC.md) — locked v0 specification: alphabet, pair
-  mapping, Sigil Core v0, seed-to-key derivation, keystream, tag and wire
-  envelope.
+  mapping, Sigil Core v0, seed-to-key derivation, keystream, tag, wire
+  envelope, CLI and desktop GUI behaviour.
 - [docs/DESIGN.md](docs/DESIGN.md) — charter, crypto rules, threat model and
   milestone roadmap.
 
