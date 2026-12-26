@@ -13,14 +13,18 @@ CFLAGS ?=
 
 all: atlas-sigil
 
-atlas-sigil: src/main.c
-	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ $< $(LDFLAGS)
+atlas-sigil: src/main.c src/core.c src/core.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c src/core.c $(LDFLAGS)
 
-test: atlas-sigil
+tests/test_core: tests/test_core.c src/core.c src/core.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_core.c src/core.c $(LDFLAGS)
+
+test: atlas-sigil tests/test_core
+	./tests/test_core
 	./tests/test_sigil.sh ./atlas-sigil
 
 clean:
-	rm -f atlas-sigil *.o
+	rm -f atlas-sigil tests/test_core *.o
 
 install: atlas-sigil
 	install -d "$(DESTDIR)$(BINDIR)"

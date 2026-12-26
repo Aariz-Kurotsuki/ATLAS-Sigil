@@ -1,4 +1,5 @@
 atlas-sigil
+tests/test_core
 *.o
 *.swp
 *~

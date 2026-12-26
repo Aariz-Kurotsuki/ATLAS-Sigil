@@ -1,7 +1,7 @@
 # ATLAS-Sigil working specification
 
-**Status:** design in progress. Alphabet and byte representation are decided;
-no encryption engine exists yet.
+**Status:** design v0 locked; core implementation in progress. No complete
+encryption engine exists yet.
 
 ## 1. Roles
 
@@ -66,24 +66,144 @@ ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 | Valid byte codes | 256 |
 | Invalid pairs | Rejected fail-closed on decode |
 
-Example shape: `a1 oE f6` (spaces only for readability).
+### Pair mapping (locked in v0)
 
-The exact mapping of the 256 byte values onto 256 of the 3,844 pairs is **not
-decided yet**.
+Number the pairs in order: pair index `p = first_index × 62 + second_index`,
+where each index is the character's position in the 62-character alphabet.
 
-## 4. Still to decide
+- **Encode** byte `b` (0–255): `p = 15 × b`; emit `alphabet[p / 62]` then
+  `alphabet[p % 62]`.
+- **Decode** two characters: compute `p`; valid only if `p % 15 == 0` and
+  `p / 15 <= 255`. Otherwise reject.
 
-- The byte-to-pair encode table and its inverse.
-- Seed-to-key derivation (a low seed is stretched to a full internal working
-  key, so the engine always works on a fixed-size key).
-- Cipher structure, rounds and key schedule.
-- Nonce/IV handling and authentication tag.
-- File/header format and CLI commands.
+Why 15: it is coprime with 62 × 62 = 3,844, so the 256 values `15 × b` are
+spread across all 62 characters instead of clustering on a few. Some examples:
 
-## 5. Guardrails
+```text
+byte   0  -> AA
+byte   1  -> AP
+byte 111  -> a1
+byte 132  -> f6
+```
+
+## 4. Sigil Core v0 (locked)
+
+The core is a 32-byte permutation built only from add, rotate and xor.
+
+- **State:** four 64-bit words `s0, s1, s2, s3` (32 bytes total).
+- **Rounds:** 16.
+- **Rotation amounts:** 17, 23, 31, 41 (public constants; distinct, not
+  multiples of 8).
+- **Round constants:** `K[r] = 0x9E3779B97F4A7C15 × (r + 1) mod 2^64`, for
+  `r = 0..15`. The base constant is `floor(2^64 / φ)` (golden ratio); it is
+  public and carries no secret.
+- **Byte order:** input and output bytes are loaded/stored as four 64-bit
+  **little-endian** words.
+
+```text
+mix(x, y, r):
+    x = x + y            (mod 2^64)
+    y = rotl64(y XOR x, r)
+
+round r:
+    mix(s0, s1, 17)
+    mix(s2, s3, 23)
+    s0 = s0 XOR K[r]
+    s2 = s2 + K[r]
+    mix(s0, s3, 31)
+    mix(s2, s1, 41)
+    (s0, s1, s2, s3) = (s1, s2, s3, s0)     # rotate words
+```
+
+`core(input[32]) -> output[32]`:
+
+```text
+load four little-endian words
+for r in 0..15: round r
+store four little-endian words
+```
+
+Every step is invertible (add, xor with a public constant, rotate, word
+shuffle), so the core is a permutation. Keystream and tag use only the forward
+direction, so decryption never needs inverse rounds. No lookup tables and no
+data-dependent branches or indices.
+
+## 5. v0 engine (locked design, not yet implemented)
+
+### 5.1 Seed to keys
+
+- Seed bytes `s[0..len-1]`, `8 <= len <= 32`.
+- Absorbed message `M = [len] || s` (1 + len bytes).
+- `IV_KDF` = 32-byte ASCII `atlas-sigil-v0-kdf-iv`, padded with zero bytes.
+- Start `state = IV_KDF`. Split `M` into 32-byte blocks; the final block is
+  zero-padded. For each block: `state = core(state XOR block)`.
+- `LABEL_ENC` = 32-byte ASCII `atlas-sigil-v0-enc`, zero-padded.
+- `LABEL_MAC` = 32-byte ASCII `atlas-sigil-v0-mac`, zero-padded.
+- `K_enc = core(state XOR LABEL_ENC)` and `K_mac = core(state XOR LABEL_MAC)`.
+
+This is a fast seed-stretching step, not a slow password KDF. Security of the
+prototype is bounded by the seed entropy.
+
+### 5.2 Nonce and keystream
+
+- Every message gets a fresh **16-byte nonce** from the OS random source. The
+  nonce is not secret and travels with the ciphertext. Never reuse a nonce
+  with the same seed.
+- Keystream block `i` (counter `i` starts at 0, 64-bit little-endian):
+  `ks_block_i = core(K_enc XOR (nonce || counter_le64 || "SIGILKS0"))`, where
+  the parts are 16 + 8 + 8 = 32 bytes.
+- Encrypt: `ct[j] = pt[j] XOR ks_block_(j/32)[j%32]`.
+- Decrypt: identical XOR. Messages longer than one block increment the
+  counter for each 32-byte block.
+
+### 5.3 Authentication tag
+
+- Tag length: 16 bytes.
+- Start `state = K_mac`.
+- Absorb the ciphertext in 32-byte blocks; the final partial block is
+  zero-padded. For each block: `state = core(state XOR block)`. (An empty
+  ciphertext absorbs no blocks.)
+- Final block: `nonce (16) || ct_len_le64 (8) || "SIGILTG0" (8)`
+  (`ct_len_le64` = ciphertext length in bytes, 64-bit little-endian).
+  Compute `tag_full = core(state XOR final_block)`; tag = first 16 bytes.
+- Decryption recomputes the tag and compares it in constant time. Wrong seed,
+  changed nonce, changed ciphertext, changed length or truncated text must be
+  rejected before releasing plaintext.
+
+### 5.4 Wire envelope
+
+Binary payload, before pair encoding:
+
+```text
+offset  size  field
+0       2     magic "AS"
+2       1     version 0x00
+3       16    nonce
+19      N     ciphertext
+19+N    16    tag
+```
+
+A decoded payload shorter than 35 bytes is rejected. Total payload length is
+35 + N.
+
+Text output is the payload encoded with the pair mapping (2 characters per
+byte, no separators required). Decoder skips ASCII whitespace and rejects any
+other invalid character or pair.
+
+### 5.5 CLI (planned)
+
+- `atlas-sigil encrypt` and `atlas-sigil decrypt`; seed is read from a file
+  or terminal prompt, **never** from argv, logs or status output.
+- Output is written atomically where a file is used; decrypted plaintext is
+  released only after tag verification succeeds.
+- Err on any invalid seed character/length, invalid pair, bad payload, wrong
+  tag, I/O error or short read; leave no partial plaintext on failure.
+
+## 6. Guardrails
 
 - Implement both encryption and decryption; decryption is the inverse and is
   tested separately through round-trip tests.
 - Wrong key, invalid pair, truncation or tampering must fail closed.
 - No borrowed cipher library; no unexplained magic.
-- At this stage the project is an experiment and must not protect real secrets.
+- At this stage the project is an experiment, not audited, and must not
+  protect real secrets.
