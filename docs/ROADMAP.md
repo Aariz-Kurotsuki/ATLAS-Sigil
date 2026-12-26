@@ -10,6 +10,21 @@ legacy v0/v0.1 ciphertext decryptable. Then add a pure-Bloom-X crypto library, t
 compiler extension for Bloom-X. Follow ~/Projects/AGENTS.md (fastest, safest, lightest, unique, from scratch,
 constellation) and atlas-sigil docs/DESIGN.md charter.
 
+## The target (user's directive, 03:15): "make quantum computers cry"
+Not a world-changing claim in one night — a **quantum-hard design goal** made real:
+- **Harvest-now-decrypt-later proof by construction:** every v2 key exchange is hybrid
+  ephem X25519 + ML-KEM-768 -> HKDF-SHA512; an attacker must break BOTH (a 128-bit-class PQ KEM and
+  a 25519-class ECDH). No long-term encryption keys: per-message ephemeral keys, forward secrecy.
+- **No weak links:** Argon2id (RFC 9106) for passphrase/seed mode (>= 64 MiB memory cost default in v2),
+  XChaCha20-Poly1305 256-bit AEAD, domain-separated HKDF with the full header as AAD, suite-tagged and
+  downgrade-proof (v2 refuses unknown suites/versions), nonce-misuse-resistant random 192-bit nonces.
+- **Unique, ours, not a wrapper:** everything from scratch in C99 (SHA-2, SHA-3/SHAKE, ChaCha/Poly, Argon2id,
+  Curve25519/Ed25519, ML-KEM-768), one compact binary, no OpenSSL/GPU/RAM-hungry runtime in the shipped engine.
+- **Bend the limits:** constant memory streaming for arbitrarily large files; seed-length/passphrase strength
+  raised via measurable Argon2id cost; every test vector official; fuzz + sanitizers; benchmark table in docs.
+- Not a prototype: complete CLI (`keygen|seal|open|sign|verify|hash|bench`), GUI still works, legacy v0/v0.1
+  decrypts, docs/CRYPTO.md with full derivation + vector provenance, honest status wording.
+
 ## Honesty rules (non-negotiable)
 - Do NOT claim a new cipher or a break in cryptography. "Changing cryptography" is delivered as: real standards
   implemented from scratch + verified against official vectors, composed into a novel hybrid envelope design.

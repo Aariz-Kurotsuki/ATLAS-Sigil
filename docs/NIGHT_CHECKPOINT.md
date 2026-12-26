@@ -2,7 +2,10 @@
 
 Updated: 2026-12-27 03:12 +06
 Current phase: setup complete, about to start M1
-Goal: execute docs/ROADMAP.md (M1..M10) autonomously until user returns (~8h window).
+Goal (user directive 03:15): evolve ATLAS-Sigil into a genuinely quantum-hard, from-scratch suite
+(hybrid ML-KEM-768 + X25519, Argon2id, XChaCha20-Poly1305, Ed25519; no prototype shortcuts) per
+docs/ROADMAP.md M1..M10; Bloom-X pure-language crypto lib; then Bloom-X AOT compiler extension.
+Do not stop until the user returns or all milestones are verified.
 Done marker: NIGHT_DONE (repo root)
 
 ## State checklist
