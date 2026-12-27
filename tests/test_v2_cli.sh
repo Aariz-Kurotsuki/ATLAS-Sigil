@@ -489,6 +489,27 @@ cmp -s "$TMP/big" "$TMP/big.seed.pt" || fail "seed roundtrip big"
     fail "seed open stdin/stdout"
 cmp -s "$TMP/msg" "$TMP/msg.stdio.pt" || fail "stdin/stdout seed roundtrip"
 
+# Signed multi-recipient envelope through stdin/stdout; failed open to stdout
+# must release no plaintext.
+"$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/encalice.pub" \
+    --sign-key "$TMP/signer.key" --in - --out - < "$TMP/msg" \
+    > "$TMP/multi.stdio.ct" || fail "signed multi seal stdin/stdout"
+[ "$(hdr6 "$TMP/multi.stdio.ct")" = "415302010301" ] ||
+    fail "stdin/stdout signed multi header: $(hdr6 "$TMP/multi.stdio.ct")"
+[ "$(fsize "$TMP/multi.stdio.ct")" = "$((18 + 2 * 1168 + 4 + MSGLEN + 16 + 5363))" ] ||
+    fail "stdin/stdout signed multi size: $(fsize "$TMP/multi.stdio.ct")"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+    < "$TMP/multi.stdio.ct" > "$TMP/multi.stdio.pt" ||
+    fail "signed multi open stdin/stdout"
+cmp -s "$TMP/msg" "$TMP/multi.stdio.pt" ||
+    fail "stdin/stdout signed multi roundtrip"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/enc.pub" \
+        < "$TMP/multi.stdio.ct" > "$TMP/multi.stdio.fail" 2>/dev/null; then
+    fail "signed multi stdin/stdout accepted wrong signer"
+fi
+[ ! -s "$TMP/multi.stdio.fail" ] ||
+    fail "failed signed multi open wrote plaintext to stdout"
+
 # ---- seed mode failures ----
 if "$BIN" open --seed-file "$WRONG" --in "$TMP/msg.seed.ct" --out "$TMP/wrong.pt" 2>/dev/null; then
     fail "wrong passphrase accepted"

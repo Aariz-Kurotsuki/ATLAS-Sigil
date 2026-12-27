@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:49
+Updated: 2026-12-27 07:51
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -544,12 +544,23 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
 - Verification (2026-12-27 07:49 +06): fuzz soak as above; docs-only edits this step, so no rebuild needed;
   working tree committed locally, nothing pushed.
 
+## M16.7 follow-up (signed multi-recipient stdin/stdout test, 2026-12-27 07:51 +06)
+- `tests/test_v2_cli.sh`: added signed multi-recipient `seal --pub alice --pub encalice
+  --sign-key signer --in - --out -` (stdin message, stdout envelope): header 415302010301,
+  size 18 + 2*1168 + 4 + MSGLEN + 16 + 5363; `open --key alice --pub signer` from stdin to
+  stdout roundtrips; opening the same stdin envelope with wrong signer `enc.pub` to stdout
+  fails and writes zero bytes to stdout (unlinked-temp staging path for multi+signed).
+- Verification (2026-12-27 07:51 +06): `sh tests/test_v2_cli.sh ./atlas-sigil` passed; `make test` ALL PASS
+  (sigil2 284, fuzz 432, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97,
+  primitives, legacy CLI/sigil, v2 CLI, GUI argument tests); no C changes this step, release
+  binaries unchanged (0.9.0); committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.6 are complete (v0.9.0) and committed locally. Automation
-expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next additive improvements
-(pick by value/risk, keep each change verified and committed locally):
-(1) scan `docs/NIGHT_REPORT.md` and `docs/ROADMAP.md` for stale wording/early history; (2) review
-`inspect` output naming/docs one more time and whether `--in` with extra args is handled; (3)
-re-run `make test` and a final clean-tree/release-version check before the user returns; (4) if
-time remains, add a small test for `seal`/`open` stdout/stdin signed multi roundtrip (existing
-coverage is seed stdin/stdout and verify stdin).
+M0–M16 plus all follow-ups through M16.7 are complete (v0.9.0) and committed locally. Automation
+expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next steps (pick by
+value/risk, verify and commit locally):
+(1) final pre-return check: clean tree, `./atlas-sigil --version` / GUI version, quick
+`make test` if code changed since last run; (2) re-read README/SPEC/CRYPTO for any wording drift
+around `inspect`, stdin/stdout and overwrite guards; (3) if a genuinely valuable small gap
+appears, fill it; otherwise record final status truthfully without NIGHT_DONE and wait for the
+next self-resume ping.

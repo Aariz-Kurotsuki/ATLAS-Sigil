@@ -196,6 +196,12 @@ iterations plus the fixed seed and multi-recipient loops). Two stale statements 
 `docs/NIGHT_CHECKPOINT.md` were corrected (the report is current through M16 and follow-ups;
 M11 suite wiring happened in M12).
 
+### Post-M16 follow-up 7: signed multi-recipient stdin/stdout test
+
+Added CLI coverage for a signed multi-recipient envelope created and opened purely through
+stdin/stdout (header/size checked, roundtrip verified) and confirmed a wrong-signer failure
+releases zero bytes to stdout. `make test` remains fully green.
+
 ## Repository state at end of shift
 
 - `atlas-sigil`: M0–M16 are committed locally (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`,
