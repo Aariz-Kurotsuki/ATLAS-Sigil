@@ -177,6 +177,18 @@ roundtrips, and additional option/file error paths. Docs (`CRYPTO.md` §7, `SPEC
 sanitize` pass (0 diagnostics), `gcc -fanalyzer`/`clang --analyze` clean on `src/main.c`, release
 binaries rebuilt warning-free at 0.9.0, local commit only.
 
+### Post-M16 follow-up 5: `inspect` header metadata + docs consistency
+
+A consistency pass fixed the help wording (`format 0x02, modes 0x01-0x03`) and added the small
+`atlas-sigil inspect [--in FILE]` subcommand: it validates and prints v2 header metadata
+(envelope, mode, signed flag, recipient count, header size) without decrypting or authenticating
+the payload. CLI tests cover valid seed/recipient/multi headers (including stdin), tampered
+payload honesty, truncated headers, bad fixed-header fields, signed-in-seed, invalid multi
+counts, and non-v2 input. README, SPEC §6.1/§6.2, CRYPTO §7/§8, HARDENING §6 and the checkpoint
+were updated. Verification: `make test` and `make sanitize` pass (0 diagnostics),
+`gcc -fanalyzer`/`clang --analyze` clean on `src/main.c`, release rebuilt warning-free at
+0.9.0, local commit only.
+
 ## Repository state at end of shift
 
 - `atlas-sigil`: M0–M16 are committed locally (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`,

@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:35
+Updated: 2026-12-27 07:46
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
@@ -502,14 +502,44 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   exit 0 with 0 lines of output; release rebuilt warning-free, atlas-sigil / atlas-sigil-gui
   0.9.0; working tree committed locally, nothing pushed.
 
+## M16.5 follow-up (CLI docs consistency + `inspect` header metadata, 2026-12-27 07:46 +06)
+- Docs consistency read: fixed help wording "v2 binary envelope (format 0x02)" to
+  "(format 0x02, modes 0x01-0x03)"; SPEC/CRYPTO/README otherwise matched the implemented
+  M14–M16 CLI behaviour (guards, defaults, in-place rules, passphrase handling).
+- New additive CLI subcommand `atlas-sigil inspect [--in FILE]` (`cmd_inspect` in `src/main.c`,
+  dispatched before legacy options; stdin when `--in` omitted/`-`):
+  - Reads only the v2 header and prints: `envelope: v2`, `mode: seed|recipient|multi`,
+    `signed: yes|no`, `recipients: N` (recipient/multi only), `header-bytes: N`.
+  - Validates magic `AS`, version 0x02, suite 0x01, mode 1/2/3, unknown flag bits, signed flag
+    in seed mode ("signed flag invalid in seed mode"), chunk size/reserved LE32 fields, multi
+    count 1..16, and complete header length (46 / 1134 / 18+1168*n; truncated -> "truncated v2
+    header"); errors are prefixed `inspect failed:` and return 1, usage errors return 2.
+  - Does NOT decrypt, verify signatures or authenticate the payload; documented explicitly.
+    Uses a bounded stack buffer of `SG2_MAX_HDR_SIZE` and reads only the header (stops before
+    chunk data even on stdin).
+- `tests/test_v2_cli.sh` inspect block: exact metadata output for seed (46), recipient (1134),
+  signed recipient, signed multi (2 recipients, 2354 bytes), multi from stdin (3 recipients,
+  3522 bytes); tampered payload still inspects (header-only honesty check); rejects empty/10/20/
+  1000-byte/truncated multi headers, text and legacy ciphertexts ("not a v2 envelope"), version/
+  suite/mode/chunk-size/reserved byte flips, flag byte 0x02, signed+seed flag, multi count 0
+  and 17 ("invalid multi-recipient count in header"), unknown option; stdout empty on failure;
+  `expect_usage inspect --bogus` and `inspect --in`.
+- Docs: README (feature bullet + CLI example), SPEC §6.1 synopsis/paragraph and §6.2 limits,
+  CRYPTO §7 synopsis/bullet and §8 unauthenticated-metadata limit, HARDENING §6 review note.
+- Verification (2026-12-27 07:46 +06): `make test` ALL PASS (sigil2 284, fuzz 432, mldsa65 67 incl. 17 ACVP,
+  mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy CLI/sigil, v2 CLI, GUI argument tests);
+  `make sanitize` ALL PASS, 0 sanitizer diagnostics (GUI skipped); `gcc -fanalyzer` and
+  `clang --analyze` on `src/main.c` exit 0 with 0 output; release rebuilt warning-free,
+  atlas-sigil / atlas-sigil-gui 0.9.0; committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus docs, fuzz-extension, CLI-boundary, encrypted-key/multi and overwrite-guard
-follow-ups are complete (v0.9.0) and committed locally. Automation expires 09:23 +06; keep
-NIGHT_DONE absent and never push. Candidate next additive improvements (pick by value/risk):
-(1) consistency read of `docs/SPEC.md` vs `docs/CRYPTO.md` vs `src/main.c` for all M14–M16 CLI
-behaviours (guards, defaults, error messages) and fix small drifts; (2) review `tests/test_v2_cli.sh`
-for remaining edge coverage (e.g. `open` stdout staging on failure, `seal` stdout, `sign`/`verify`
-stdin, relative/absolute alias guard for recipient/sign key); (3) only if small and clearly
-useful: an envelope header inspection/dry-run subcommand (expose mode/flags/count without
-decrypting) — weigh against bloat; (4) longer fuzz soak (`./tests/test_sigil2_fuzz 200` or more)
-before the user returns.
+M0–M16 plus docs, fuzz-extension, CLI-boundary, encrypted-key/multi, overwrite-guard and
+inspect follow-ups are complete (v0.9.0) and committed locally. Automation expires 09:23 +06;
+keep NIGHT_DONE absent and never push. Candidate next additive improvements (pick by
+value/risk):
+(1) longer fuzz soak (`./tests/test_sigil2_fuzz 300` or more) as a final soak before the user
+returns, and record the result; (2) re-read `docs/NIGHT_CHECKPOINT.md` State checklist / earlier
+sections for stale claims (e.g. test counts at milestones are historical; make sure top summary
+matches current HEAD/test totals); (3) check `inspect` interaction with `--json`-style automation
+only if clearly valuable (probably not needed); (4) final clean-tree/version check and truthful
+timestamps before the user returns.

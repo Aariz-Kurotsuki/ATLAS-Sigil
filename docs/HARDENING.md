@@ -170,5 +170,12 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   also refuses to replace its input. `keywrap` in-place over `--key` and `seal`/`open` in-place
   over `--in` remain allowed through the atomic staging/rename path. This is a path-level safety
   check, not a defence against a hostile process racing or renaming files during a command.
+- **`inspect` header parser (post-M16.5 review):** `cmd_inspect` reads at most
+  `SG2_MAX_HDR_SIZE` (18706) bytes into a fixed stack buffer, stopping at the computed header
+  length; it validates magic/version/suite/mode/flags/chunk-size/reserved, rejects signed+seed,
+  bounds the multi recipient count to 1..16 before computing `18 + 1168*n`, and fails closed on
+  truncation. It reports metadata only and is explicitly not an authenticity check. CLI tests
+  cover valid seed/recipient/multi headers, stdin, truncated headers at several lengths,
+  tampered fixed-header fields, signed+seed, counts 0/17, and non-v2 inputs.
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

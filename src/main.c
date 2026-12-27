@@ -78,6 +78,9 @@ static void print_usage(FILE *out) {
             "                     [--allow-legacy-signature]\n"
             "      Verify a detached signature (exit 0 valid, 1 invalid).  A v2 public\n"
             "      identity requires a hybrid signature unless --allow-legacy-signature.\n"
+            "  atlas-sigil inspect [--in FILE]\n"
+            "      Print v2 header metadata (mode, signed flag, recipient count, header\n"
+            "      size) without decrypting; the payload is not authenticated.\n"
             "  atlas-sigil hash [--in FILE]    SHA-256, SHA3-256, SHA-512, BLAKE2b-512\n"
             "  atlas-sigil bench               Measure primitives and Argon2id default\n"
             "  atlas-sigil --status [--json]   Publish status and print it\n"
@@ -89,7 +92,7 @@ static void print_usage(FILE *out) {
             "\n"
             "Encrypt/decrypt keep the legacy text format (two characters A-Z a-z 0-9\n"
             "per byte, seed alphabet, 8-32 chars).  keygen/seal/open/sign/verify use\n"
-            "the v2 binary envelope (format 0x02): Argon2id (v2 passphrase >= 16 bytes)\n"
+            "the v2 binary envelope (format 0x02, modes 0x01-0x03): Argon2id (v2 passphrase >= 16 bytes)\n"
             "or hybrid X25519 + ML-KEM-768, HKDF-SHA512, 1 MiB XChaCha20-Poly1305 chunks,\n"
             "with hybrid Ed25519 + ML-DSA-65 sender signatures.\n"
             "Private keys are written atomically with mode 0600 and never printed.\n"
@@ -1660,6 +1663,116 @@ static int cmd_verify(int argc, char **argv) {
     return rc;
 }
 
+/* ---- inspect ---- */
+static uint32_t inspect_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int inspect_read(int fd, uint8_t *buf, size_t need, size_t *have) {
+    while (*have < need) {
+        ssize_t r = read_some(fd, buf + *have, need - *have);
+        if (r < 0) {
+            fprintf(stderr, "atlas-sigil: input read failed: %s\n", strerror(errno));
+            return -1;
+        }
+        if (r == 0) break;
+        *have += (size_t)r;
+    }
+    return 0;
+}
+
+static int cmd_inspect(int argc, char **argv) {
+    const char *in_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--in") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "atlas-sigil: --in needs a value\n");
+                return 2;
+            }
+            in_path = argv[++i];
+        } else {
+            fprintf(stderr, "atlas-sigil: unknown inspect option '%s'\n", argv[i]);
+            return 2;
+        }
+    }
+    uint8_t hdr[SG2_MAX_HDR_SIZE];
+    size_t have = 0, hdr_len = 0;
+    unsigned recipients = 0;
+    const char *mode_name = NULL;
+    int fd = input_open(in_path);
+    if (fd < 0) return 1;
+    int rc = 1;
+    if (inspect_read(fd, hdr, SG2_FIXED_HDR_SIZE, &have) != 0) goto done;
+    if (have < SG2_FIXED_HDR_SIZE) {
+        fprintf(stderr, "atlas-sigil: inspect failed: truncated v2 header\n");
+        goto done;
+    }
+    if (hdr[0] != 'A' || hdr[1] != 'S') {
+        fprintf(stderr, "atlas-sigil: inspect failed: not a v2 envelope\n");
+        goto done;
+    }
+    if (hdr[2] != SG2_VERSION) {
+        fprintf(stderr, "atlas-sigil: inspect failed: unsupported envelope version (legacy v0/v0.1? use decrypt)\n");
+        goto done;
+    }
+    if (hdr[3] != SG2_SUITE_XCHACHA_POLY1305) {
+        fprintf(stderr, "atlas-sigil: inspect failed: unsupported v2 suite\n");
+        goto done;
+    }
+    if (hdr[4] == SG2_MODE_SEED) {
+        mode_name = "seed";
+        hdr_len = SG2_SEED_HDR_SIZE;
+    } else if (hdr[4] == SG2_MODE_RECIPIENT) {
+        mode_name = "recipient";
+        hdr_len = SG2_RECIPIENT_HDR_SIZE;
+        recipients = 1;
+    } else if (hdr[4] == SG2_MODE_MULTI) {
+        mode_name = "multi";
+        if (inspect_read(fd, hdr, SG2_MULTI_PREFIX_SIZE, &have) != 0) goto done;
+        if (have < SG2_MULTI_PREFIX_SIZE) {
+            fprintf(stderr, "atlas-sigil: inspect failed: truncated v2 header\n");
+            goto done;
+        }
+        uint32_t n = inspect_le32(hdr + SG2_FIXED_HDR_SIZE);
+        if (n < 1u || n > SG2_MULTI_MAX_RECIPIENTS) {
+            fprintf(stderr, "atlas-sigil: inspect failed: invalid multi-recipient count in header\n");
+            goto done;
+        }
+        recipients = (unsigned)n;
+        hdr_len = SG2_MULTI_HDR_SIZE(n);
+    } else {
+        fprintf(stderr, "atlas-sigil: inspect failed: unsupported v2 mode\n");
+        goto done;
+    }
+    if ((hdr[5] & (uint8_t)~SG2_FLAG_SIGNED) != 0) {
+        fprintf(stderr, "atlas-sigil: inspect failed: unsupported v2 flags\n");
+        goto done;
+    }
+    if ((hdr[5] & SG2_FLAG_SIGNED) && hdr[4] == SG2_MODE_SEED) {
+        fprintf(stderr, "atlas-sigil: inspect failed: signed flag invalid in seed mode\n");
+        goto done;
+    }
+    if (inspect_le32(hdr + 6) != SG2_CHUNK_SIZE || inspect_le32(hdr + 10) != 0) {
+        fprintf(stderr, "atlas-sigil: inspect failed: invalid v2 header (chunk size/reserved)\n");
+        goto done;
+    }
+    if (inspect_read(fd, hdr, hdr_len, &have) != 0) goto done;
+    if (have < hdr_len) {
+        fprintf(stderr, "atlas-sigil: inspect failed: truncated v2 header\n");
+        goto done;
+    }
+    printf("envelope: v2\n");
+    printf("mode: %s\n", mode_name);
+    printf("signed: %s\n", (hdr[5] & SG2_FLAG_SIGNED) ? "yes" : "no");
+    if (recipients != 0) printf("recipients: %u\n", recipients);
+    printf("header-bytes: %zu\n", hdr_len);
+    rc = 0;
+done:
+    input_close(fd);
+    return rc;
+}
+
 /* ---- hash ---- */
 static void print_hex_line(const char *label, const uint8_t *d, size_t n) {
     printf("%-12s ", label);
@@ -1991,6 +2104,7 @@ int main(int argc, char **argv) {
         if (strcmp(cmd, "open") == 0) return cmd_open(argc - 2, argv + 2);
         if (strcmp(cmd, "sign") == 0) return cmd_sign(argc - 2, argv + 2);
         if (strcmp(cmd, "verify") == 0) return cmd_verify(argc - 2, argv + 2);
+        if (strcmp(cmd, "inspect") == 0) return cmd_inspect(argc - 2, argv + 2);
         if (strcmp(cmd, "hash") == 0) return cmd_hash(argc - 2, argv + 2);
         if (strcmp(cmd, "bench") == 0) return cmd_bench(argc - 2, argv + 2);
     }

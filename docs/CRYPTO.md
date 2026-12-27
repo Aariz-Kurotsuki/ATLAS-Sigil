@@ -555,6 +555,7 @@ atlas-sigil sign --key PRIVATE [--key-passphrase-file FILE]
 atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]
                  [--allow-legacy-signature]
 
+atlas-sigil inspect [--in FILE]
 atlas-sigil hash [--in FILE]
 atlas-sigil bench
 atlas-sigil --status [--json]
@@ -601,6 +602,12 @@ atlas-sigil --help
   literal names and device/inode so aliases such as `./key` or symlinks are
   refused. `seal`/`open` (and legacy `encrypt`/`decrypt`) may still operate in
   place over `--in`, and `keywrap` may replace `--key` in place.
+- `inspect` reads only the v2 header and prints `envelope: v2`, `mode`
+  (`seed`/`recipient`/`multi`), `signed` (`yes`/`no`), `recipients` (for
+  recipient/multi modes) and `header-bytes`. It enforces the fixed header
+  fields, rejects the signed flag in seed mode, validates the multi-
+  recipient count and requires the complete header; it does not decrypt,
+  verify signatures, or authenticate the payload.
 - `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 lines for the
   input stream.
 - `bench` prints measured portable-C99 timings (ML-KEM-768, X25519, Ed25519,
@@ -613,6 +620,9 @@ atlas-sigil --help
 
 - **Not audited.** No external cryptographer or security review has examined
   the code, the composition, or side-channel behaviour.
+- **`inspect` reports unauthenticated header metadata.** It validates the
+  fixed header fields and header length, but any header can be forged; its
+  output is not evidence that an envelope is genuine or decryptable.
 - **Not formally verified.** Constant-time discipline exists in places (tag
   compare, X25519/Ed25519 field/scalar routines, ML-KEM comparison/select),
   but there is no formal side-channel audit; compilers, CPU caches and the

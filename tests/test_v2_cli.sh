@@ -913,6 +913,92 @@ if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" \
 fi
 [ ! -e "$TMP/kw-zero-time.key" ] || fail "keywrap t=0 left output"
 
+# ---- inspect (v2 header metadata only) ----
+out="$("$BIN" inspect --in "$TMP/msg.seed.ct")" || fail "inspect seed envelope"
+expected="envelope: v2
+mode: seed
+signed: no
+header-bytes: 46"
+[ "$out" = "$expected" ] || fail "inspect seed output: $out"
+out="$("$BIN" inspect --in "$TMP/msg.rec.ct")" || fail "inspect recipient envelope"
+expected="envelope: v2
+mode: recipient
+signed: no
+recipients: 1
+header-bytes: 1134"
+[ "$out" = "$expected" ] || fail "inspect recipient output: $out"
+out="$("$BIN" inspect --in "$TMP/msg.signed.ct")" || fail "inspect signed envelope"
+expected="envelope: v2
+mode: recipient
+signed: yes
+recipients: 1
+header-bytes: 1134"
+[ "$out" = "$expected" ] || fail "inspect signed output: $out"
+out="$("$BIN" inspect --in "$TMP/multi-signed.ct")" || fail "inspect signed multi envelope"
+expected="envelope: v2
+mode: multi
+signed: yes
+recipients: 2
+header-bytes: 2354"
+[ "$out" = "$expected" ] || fail "inspect signed multi output: $out"
+out="$("$BIN" inspect < "$TMP/multi3.ct")" || fail "inspect multi from stdin"
+expected="envelope: v2
+mode: multi
+signed: no
+recipients: 3
+header-bytes: 3522"
+[ "$out" = "$expected" ] || fail "inspect stdin multi output: $out"
+
+# Inspect reports header metadata only: it does not authenticate the payload.
+cp "$TMP/msg.seed.ct" "$TMP/insp-tamper.ct"
+flip_byte "$TMP/insp-tamper.ct" $(( $(fsize "$TMP/insp-tamper.ct") - 1 ))
+out="$("$BIN" inspect --in "$TMP/insp-tamper.ct")" ||
+    fail "inspect refused header of tampered payload"
+[ "$out" = "$(printf 'envelope: v2\nmode: seed\nsigned: no\nheader-bytes: 46')" ] ||
+    fail "inspect tampered payload metadata: $out"
+
+expect_inspect_fail() {
+    msg="$1"
+    shift
+    if "$BIN" inspect "$@" >"$TMP/insp.out" 2>"$TMP/insp.err"; then
+        fail "inspect accepted malformed input: $msg"
+    fi
+    [ ! -s "$TMP/insp.out" ] || fail "failed inspect wrote to stdout: $msg"
+    grep -q "$msg" "$TMP/insp.err" || fail "inspect error for $msg: $(cat "$TMP/insp.err")"
+}
+expect_inspect_fail "truncated v2 header" --in "$TMP/empty"
+head -c 10 "$TMP/msg.seed.ct" > "$TMP/insp-short.ct"
+expect_inspect_fail "truncated v2 header" --in "$TMP/insp-short.ct"
+head -c 20 "$TMP/msg.seed.ct" > "$TMP/insp-short.ct"
+expect_inspect_fail "truncated v2 header" --in "$TMP/insp-short.ct"
+head -c 1000 "$TMP/msg.rec.ct" > "$TMP/insp-short.ct"
+expect_inspect_fail "truncated v2 header" --in "$TMP/insp-short.ct"
+expect_inspect_fail "truncated v2 header" --in "$TMP/multi-short.ct"
+expect_inspect_fail "not a v2 envelope" --in "$TMP/msg"
+for spec in "0:not a v2 envelope" "2:unsupported envelope version" \
+            "3:unsupported v2 suite" "4:unsupported v2 mode" \
+            "6:invalid v2 header (chunk size/reserved)" \
+            "10:invalid v2 header (chunk size/reserved)"; do
+    off="${spec%%:*}"
+    want="${spec#*:}"
+    cp "$TMP/msg.seed.ct" "$TMP/insp-bad.ct"
+    flip_byte "$TMP/insp-bad.ct" "$off"
+    expect_inspect_fail "$want" --in "$TMP/insp-bad.ct"
+done
+cp "$TMP/msg.seed.ct" "$TMP/insp-bad.ct"
+printf '\002' | dd of="$TMP/insp-bad.ct" bs=1 seek=5 conv=notrunc 2>/dev/null
+expect_inspect_fail "unsupported v2 flags" --in "$TMP/insp-bad.ct"
+cp "$TMP/msg.seed.ct" "$TMP/insp-bad.ct"
+printf '\001' | dd of="$TMP/insp-bad.ct" bs=1 seek=5 conv=notrunc 2>/dev/null
+expect_inspect_fail "signed flag invalid in seed mode" --in "$TMP/insp-bad.ct"
+cp "$TMP/multi.ct" "$TMP/insp-count.ct"
+printf '\000\000\000\000' | dd of="$TMP/insp-count.ct" bs=1 seek=14 conv=notrunc 2>/dev/null
+expect_inspect_fail "invalid multi-recipient count in header" --in "$TMP/insp-count.ct"
+cp "$TMP/multi.ct" "$TMP/insp-count.ct"
+printf '\021\000\000\000' | dd of="$TMP/insp-count.ct" bs=1 seek=14 conv=notrunc 2>/dev/null
+expect_inspect_fail "invalid multi-recipient count in header" --in "$TMP/insp-count.ct"
+expect_inspect_fail "unknown inspect option" --in "$TMP/msg.rec.ct" --bogus
+
 # ---- argument errors ----
 expect_usage() {
     if "$BIN" "$@" >/dev/null 2>&1; then
@@ -938,6 +1024,8 @@ expect_usage open --seed-file "$PASS" --key "$TMP/alice.key" --in "$TMP/msg.seed
 expect_usage seal --seed-file "$PASS" --sign-key "$TMP/signer.key" --in "$TMP/msg" --out "$TMP/u.ct"
 expect_usage seal --seed-file "$PASS" --key-passphrase-file "$KEYPASS" --in "$TMP/msg" --out "$TMP/u.ct"
 expect_usage hash --bogus
+expect_usage inspect --bogus
+expect_usage inspect --in
 expect_usage bench extra
 
 # ---- legacy CLI still works ----
@@ -946,6 +1034,11 @@ printf 'Aa1_.xY9\n' > "$LEGACY_SEED"
 "$BIN" encrypt --seed-file "$LEGACY_SEED" --in "$TMP/msg" --out "$TMP/legacy.ct" ||
     fail "legacy encrypt"
 [ "$(cut -c1-6 "$TMP/legacy.ct")" = "PtUFAP" ] || fail "legacy header changed"
+if "$BIN" inspect --in "$TMP/legacy.ct" >"$TMP/insp.out" 2>"$TMP/insp.err"; then
+    fail "inspect accepted a legacy ciphertext"
+fi
+[ ! -s "$TMP/insp.out" ] || fail "inspect legacy wrote to stdout"
+grep -q 'not a v2 envelope' "$TMP/insp.err" || fail "inspect legacy error"
 "$BIN" decrypt --seed-file "$LEGACY_SEED" --in "$TMP/legacy.ct" --out "$TMP/legacy.pt" ||
     fail "legacy decrypt"
 cmp -s "$TMP/msg" "$TMP/legacy.pt" || fail "legacy roundtrip"

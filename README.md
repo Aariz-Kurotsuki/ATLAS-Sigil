@@ -70,6 +70,10 @@ The **v2 envelope (format `0x02`)** provides:
 - **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
   ML-KEM-768 + ML-DSA-65; `ASK2`/`ASP2`), hybrid `sign`/`verify` (legacy
   `ASS1` Ed25519 signatures still verify), `hash`, `bench`.
+- **Header inspection:** `inspect` prints envelope mode, signed flag,
+  recipient count and header size without decrypting. It validates the v2
+  fixed header, mode, flags, chunk size, reserved bytes, multi-recipient
+  count and header length, but does not authenticate the payload.
 - **Encrypted private keys (opt-in):** `keygen --passphrase-file` writes a
   2574-byte `ASKE` private key wrapped with Argon2id + XChaCha20-Poly1305
   (same 16–256 byte passphrase rule and Argon2id bounds as seed mode).
@@ -130,6 +134,7 @@ atlas-sigil open --seed-file passphrase.txt --in note.pass.sigil2 --out note.txt
 # Detached signatures, hashing, benchmarks.
 atlas-sigil sign --key sender.key --in note.txt --out note.sig
 atlas-sigil verify --pub sender.pub --sig note.sig --in note.txt
+atlas-sigil inspect --in team.sigil2     # header metadata only; no decryption
 atlas-sigil hash --in note.txt
 atlas-sigil bench
 

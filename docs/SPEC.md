@@ -419,6 +419,7 @@ atlas-sigil open --seed-file PASSFILE --in FILE --out FILE
 atlas-sigil open --key PRIVATE [--key-passphrase-file FILE] [--pub SIGNER [--allow-legacy-signature]] --in FILE --out FILE
 atlas-sigil sign --key PRIVATE [--key-passphrase-file FILE] --in FILE --out SIG
 atlas-sigil verify --pub PUBLIC --sig SIG [--allow-legacy-signature] --in FILE
+atlas-sigil inspect [--in FILE]
 atlas-sigil hash --in FILE
 atlas-sigil bench
 ```
@@ -443,8 +444,12 @@ and `sign --key`; using an encrypted key without that option fails, and
 supplying the option for a plaintext `ASK1`/`ASK2` key is rejected. `keywrap`
 encrypts an existing v2 key or rekeys an encrypted key (atomic; in-place is
 allowed; legacy `ASK1` input is refused; `keywrap` and `keygen` never write
-over a passphrase file). `hash` prints SHA-256, SHA3-256, SHA-512 and
-BLAKE2b-512 digests. `bench` prints measured primitive timings.
+over a passphrase file). `inspect` reads only the v2 header (fixed header,
+mode/flags, chunk size/reserved, multi-recipient count and full header length)
+and prints `envelope`, `mode`, `signed`, `recipients` (recipient/multi modes)
+and `header-bytes`; malformed or truncated headers fail closed, but it does
+not decrypt or authenticate the payload. `hash` prints SHA-256, SHA3-256,
+SHA-512 and BLAKE2b-512 digests. `bench` prints measured primitive timings.
 
 ### 6.2 v2 limits
 
@@ -459,7 +464,8 @@ runs), use default Argon2id cost on unlock, and cannot wrap legacy `ASK1`
 keys (`keywrap` converts/rekeys v2 keys only, atomically, in place allowed).
 Multi-recipient mode is new and unaudited: at most 16 recipients, header
 overhead 1168 bytes per recipient, open tries slots sequentially (linear in
-recipient count), and all recipients share one content key. The GUI still
+recipient count), and all recipients share one content key. `inspect`
+reports header metadata only and is not an authenticity check. The GUI still
 uses only the legacy v0.1 flow. Do not protect real secrets yet.
 
 ## 7. Guardrails
