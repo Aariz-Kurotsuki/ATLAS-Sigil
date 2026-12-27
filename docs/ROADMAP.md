@@ -131,3 +131,7 @@ removed from the worktree, and M11/M12 below were added.)
   CLI/bench/tests/docs updated. See docs/NIGHT_CHECKPOINT.md M12 section for verification details.
 - M12.1 (v0.5.1): hedged ML-DSA-65 signing with OS randomness in the CLI (`sg2_options.sign_mldsa_rnd`,
   library default remains deterministic); wire format unchanged; tests updated.
+- M13 (v0.6.0): downgrade protection — a v2 expected identity refuses legacy Ed25519-only
+  trailers and detached signatures by default; legacy still works with v1 public keys or explicit
+  `--allow-legacy-signature` opt-in (warning on stderr); library callers opt in by passing only the
+  bare `expected_signer` Ed25519 key. Tests and docs updated.

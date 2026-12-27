@@ -13,7 +13,7 @@ It ships as two front ends over the same C99 engine:
 - **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
   the legacy v0.1 text format (unchanged in v0.4).
 
-> **Stage: v0.5.1 experimental (unreviewed, not audited).** The v2 envelope is
+> **Stage: v0.6 experimental (unreviewed, not audited).** The v2 envelope is
 > implemented end-to-end from standard primitives written from scratch and
 > checked against published vectors, but the composition itself has no external
 > review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
@@ -59,6 +59,9 @@ The **v2 envelope (format `0x02`)** provides:
   (5363 bytes) by default; legacy Ed25519-only trailers (102 bytes) remain
   readable. Accepted only when opened with the expected signer; hybrid
   trailers require the full v2 public identity and both signatures must verify.
+  A v2 public identity refuses legacy Ed25519-only trailers/signatures by
+  default (downgrade protection); pass `--allow-legacy-signature` to accept
+  them explicitly.
 - **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
   ML-KEM-768 + ML-DSA-65; `ASK2`/`ASP2`), hybrid `sign`/`verify` (legacy
   `ASS1` Ed25519 signatures still verify), `hash`, `bench`.
@@ -116,8 +119,10 @@ atlas-sigil bench
   mode only (defaults: 65536 KiB, 3, 1; limits: 8192–262144 KiB, 1–64, 1–16).
 - `open` stages plaintext and releases it only after every chunk verifies.
   A signed envelope requires `--pub SIGNER`; an unsigned envelope rejects
-  `--pub`. Wrong key/passphrase or any tamper exits non-zero and leaves no
-  output file (an existing output file is preserved).
+  `--pub`. A v2 public identity requires a hybrid trailer/signature; legacy
+  Ed25519-only ones need `--allow-legacy-signature` (with a warning). Wrong
+  key/passphrase or any tamper exits non-zero and leaves no output file (an
+  existing output file is preserved).
 - `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512.
 - `bench` prints measured timings for the primitives and default Argon2id.
 - Exit code 0 means success; 1 is a runtime/verification failure; 2 is a usage
@@ -193,7 +198,7 @@ security; do not protect real secrets with this release.
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version` (`0.5.1`), `present`,
+  [--json]`: `node`, `contract` (1), `version` (`0.6.0`), `present`,
   `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
   `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.

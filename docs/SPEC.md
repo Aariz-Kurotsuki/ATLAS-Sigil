@@ -1,7 +1,7 @@
 # ATLAS-Sigil working specification
 
 **Status:** working specification for the legacy v0/v0.1 text format **and**
-the additive v2 "Constellation" envelope (format `0x02`). Version 0.5.1 ships
+the additive v2 "Constellation" envelope (format `0x02`). Version 0.6.0 ships
 from-scratch primitives, the v2 CLI commands with hybrid Ed25519 + ML-DSA-65
 signatures, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
 `0x00` envelopes remain decryptable. Experimental and unreviewed — not for
@@ -357,8 +357,11 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   (CLI: fresh OS randomness / hedged; library default: all-zero deterministic).
   Opening a signed envelope requires the expected signer: a full v2
   public identity for hybrid trailers (both embedded keys must match and both
-  signatures must verify), a bare Ed25519 key or full v2 identity for legacy
-  trailers. Unsigned envelopes opened with an expected signer are rejected.
+  signatures must verify). A legacy Ed25519-only trailer is accepted only with
+  a bare Ed25519 key (CLI: a v1 public key, or a v2 public identity with
+  `--allow-legacy-signature`); a v2 identity refuses legacy trailers by
+  default (downgrade protection). Unsigned envelopes opened with an expected
+  signer are rejected.
 - **Identities:** `keygen` creates a v2 secret `"ASK2"` bundle (2501 bytes:
   Ed25519 seed, X25519 secret, ML-KEM-768 decapsulation key, 32-byte ML-DSA-65
   seed) and a public `"ASP2"` bundle (3205 bytes: Ed25519 public key, X25519
@@ -371,7 +374,9 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   mldsa_sig(3309)`, ML-DSA context `ATLAS-SIGIL-V2-DETACHED`) for v2 keys,
   or a 102-byte Ed25519-only file (`version(1) || alg(1)`) for legacy keys;
   `verify` accepts both, checks the embedded key(s) against `--pub` (v2
-  public identity required for hybrid), and verifies the signature(s).
+  public identity required for hybrid), and verifies the signature(s). A v2
+  public identity refuses legacy Ed25519-only signatures unless
+  `--allow-legacy-signature` is passed (warning printed).
 
 ### 6.1 v2 CLI
 
@@ -380,9 +385,9 @@ atlas-sigil keygen --out PRIVATE --pub PUBLIC
 atlas-sigil seal --seed-file PASSFILE --in FILE --out FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]
 atlas-sigil seal --pub PUBLIC [--sign-key PRIVATE] --in FILE --out FILE
 atlas-sigil open --seed-file PASSFILE --in FILE --out FILE
-atlas-sigil open --key PRIVATE [--pub SIGNER] --in FILE --out FILE
+atlas-sigil open --key PRIVATE [--pub SIGNER [--allow-legacy-signature]] --in FILE --out FILE
 atlas-sigil sign --key PRIVATE --in FILE --out SIG
-atlas-sigil verify --pub PUBLIC --sig SIG --in FILE
+atlas-sigil verify --pub PUBLIC --sig SIG [--allow-legacy-signature] --in FILE
 atlas-sigil hash --in FILE
 atlas-sigil bench
 ```
@@ -392,7 +397,8 @@ temporary file (or an unlinked temporary for stdout) and releases it only
 after every chunk and the optional signature verify; an existing output file
 is preserved on failure. `--sign-key` requires `--pub`; `--argon2-*`
 options apply only to `--seed-file`; signed envelopes require `--pub` when
-opened. `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 digests.
+opened. With a v2 public identity, legacy Ed25519-only trailers/signatures
+are refused unless `--allow-legacy-signature` is given. `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 digests.
 `bench` prints measured primitive timings.
 
 ### 6.2 v2 limits
@@ -400,7 +406,9 @@ opened. `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 digests.
 Experimental and unreviewed. The format is our own composition with no external
 vectors; tests cover deterministic construction, round-trips across chunk
 boundaries, wrong keys, tampering, truncation and malformed headers. Legacy
-v0/v0.1 remains weak and is kept only for compatibility. The GUI still uses
+v0/v0.1 remains weak and is kept only for compatibility. Downgrade
+protection refuses legacy Ed25519-only signatures for v2 public identities
+unless explicitly opted in. The GUI still uses
 only the legacy v0.1 flow. Do not protect real secrets yet.
 
 ## 7. Guardrails

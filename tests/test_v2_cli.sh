@@ -315,9 +315,14 @@ grep -q 'Ed25519-only' "$TMP/legacy-sign.err" ||
 out="$("$BIN" verify --pub "$TMP/legacy-signer.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg")" ||
     fail "legacy detached verify with legacy pub"
 [ "$out" = "signature valid" ] || fail "legacy detached verify output: $out"
-out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg")" ||
-    fail "legacy detached verify with v2 pub"
+if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg" >/dev/null 2>&1; then
+    fail "legacy detached signature accepted for v2 public identity without opt-in"
+fi
+out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg" \
+        --allow-legacy-signature 2>"$TMP/legacy-v2.err")" ||
+    fail "legacy detached verify with v2 pub + opt-in"
 [ "$out" = "signature valid" ] || fail "legacy v2-pub verify output: $out"
+grep -q 'warning' "$TMP/legacy-v2.err" || fail "legacy v2-pub verify warning missing"
 if "$BIN" verify --pub "$TMP/alice.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg" >/dev/null 2>&1; then
     fail "legacy detached verify accepted wrong key"
 fi
@@ -331,8 +336,14 @@ fi
 "$BIN" open --key "$TMP/alice.key" --pub "$TMP/legacy-signer.pub" \
     --in "$TMP/msg.legacy.ct" --out "$TMP/msg.legacy.pt" || fail "legacy trailer open (legacy pub)"
 cmp -s "$TMP/msg" "$TMP/msg.legacy.pt" || fail "legacy trailer roundtrip"
-"$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
-    --in "$TMP/msg.legacy.ct" --out "$TMP/msg.legacy2.pt" || fail "legacy trailer open (v2 pub)"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+        --in "$TMP/msg.legacy.ct" --out "$TMP/msg.legacy2.pt" 2>/dev/null; then
+    fail "legacy trailer accepted for v2 public identity without opt-in (downgrade)"
+fi
+[ ! -e "$TMP/msg.legacy2.pt" ] || fail "rejected legacy trailer with v2 pub left output"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" --allow-legacy-signature \
+    --in "$TMP/msg.legacy.ct" --out "$TMP/msg.legacy2.pt" 2>/dev/null ||
+    fail "legacy trailer open (v2 pub + opt-in)"
 cmp -s "$TMP/msg" "$TMP/msg.legacy2.pt" || fail "legacy trailer v2-pub roundtrip"
 if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/bob.pub" \
         --in "$TMP/msg.legacy.ct" --out "$TMP/legacybad.pt" 2>/dev/null; then

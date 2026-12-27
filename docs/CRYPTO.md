@@ -243,11 +243,17 @@ Open rules:
 
 - A signed envelope **requires** the expected signer; the embedded keys alone
   are self-asserted and not trusted. Without an expected signer, open fails
-  closed. A legacy trailer accepts a 32-byte Ed25519 public key
-  (`expected_signer`) or a full public identity (`expected_hybrid_signer`,
-  whose Ed25519 key is compared). A hybrid trailer **requires** the full
-  expected public identity with an ML-DSA-65 key; a v1 identity or a bare
+  closed. A hybrid trailer **requires** the full expected public identity
+  with an ML-DSA-65 key (`expected_hybrid_signer`); a v1 identity or a bare
   Ed25519 key is rejected.
+- **Downgrade protection:** when a v2 expected identity is supplied, a legacy
+  Ed25519-only trailer is **refused**, so an attacker cannot strip the
+  ML-DSA-65 half. Legacy trailers are accepted only when the caller supplies
+  the bare 32-byte Ed25519 key in `expected_signer` (an explicit opt-in to
+  classical-only authentication). In the CLI, pass `--allow-legacy-signature`
+  with a v2 `--pub` to accept a legacy trailer; it prints a stderr warning.
+  A full v2 identity passed as `expected_hybrid_signer` always requires the
+  hybrid trailer.
 - The embedded Ed25519 key (and, for hybrid, the embedded ML-DSA-65 key) must
   match the expected identity in constant time; any mismatch is rejected.
 - If both expected-signer fields are supplied and their Ed25519 keys disagree,
@@ -384,13 +390,15 @@ not audited.
   Argon2id parameters, non-canonical ML-KEM keys, low-order X25519 keys,
   truncated headers/records/trailer, bad tags, trailing bytes, wrong expected
   signer (Ed25519, ML-DSA-65 or full identity), inconsistent expected signers,
-  hybrid trailer without a full v2 expected identity, signed envelope without
-  expected signer, unsigned envelope with expected signer, and I/O errors.
+  hybrid trailer without a full v2 expected identity, legacy trailer for a v2
+  expected identity (downgrade protection), expected hybrid identity without
+  an ML-DSA-65 key, signed envelope without expected signer, unsigned envelope
+  with expected signer, and I/O errors.
 - The legacy `encrypt`/`decrypt` commands and their v0/v0.1 format are
   unchanged; v2 shares no wire format with them. `open` accepts only v2
   binary envelopes (use `decrypt` for legacy text).
 
-## 7. CLI summary (v0.5.1)
+## 7. CLI summary (v0.6.0)
 
 ```text
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
@@ -401,11 +409,12 @@ atlas-sigil keygen --out PRIVATE --pub PUBLIC
 atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE])
                  [--in FILE] [--out FILE]
                  [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
-atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER])
-                 [--in FILE] [--out FILE]
+atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER
+                 [--allow-legacy-signature]]) [--in FILE] [--out FILE]
 
 atlas-sigil sign --key PRIVATE [--in FILE] [--out FILE]
 atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]
+                 [--allow-legacy-signature]
 
 atlas-sigil hash [--in FILE]
 atlas-sigil bench
@@ -421,12 +430,15 @@ atlas-sigil --help
 - `seal --pub` uses recipient mode; `--sign-key` adds a hybrid Ed25519 +
   ML-DSA-65 trailer for v2 keys (a legacy v1 key produces an Ed25519-only
   trailer with a note on stderr).
-- `open --key` accepts both legacy Ed25519-only and hybrid trailers, requires
-  `--pub` for signed envelopes, and rejects `--pub` on unsigned ones. A v2
-  public identity verifies both trailer types; a v1 public identity only
+- `open --key` requires `--pub` for signed envelopes and rejects `--pub` on
+  unsigned ones. With a v2 public identity, a legacy Ed25519-only trailer is
+  refused by default (downgrade protection); `--allow-legacy-signature`
+  explicitly accepts it with a stderr warning. A v1 public identity only
   verifies legacy trailers.
 - `sign` writes hybrid detached signatures for v2 keys (legacy Ed25519-only
-  for v1 keys); `verify` accepts both.
+  for v1 keys). `verify` accepts both, but a v2 public identity requires a
+  hybrid signature unless `--allow-legacy-signature` is passed (warning
+  printed).
 - `--in -` / omitted reads stdin; `--out -` / omitted writes stdout. For
   `open` to stdout, plaintext is staged in an unlinked temporary file and
   copied only after verification succeeds.
@@ -454,6 +466,11 @@ atlas-sigil --help
   64 MiB default raises attacker cost but does not create entropy.
 - **Untrusted envelopes can request up to 256 MiB** of Argon2id memory; this is
   bounded but still a local resource cost.
+- **Downgrade protection is CLI/library policy, not a new wire version.** A
+  v2 public identity refuses legacy Ed25519-only trailers and detached
+  signatures by default; accepting them requires the explicit
+  `--allow-legacy-signature` CLI flag (or the bare `expected_signer` library
+  field) and gives up post-quantum sender authentication for those messages.
 - **Hedged versus deterministic ML-DSA-65.** The CLI uses hedged ML-DSA-65
   signing with fresh OS randomness for every seal/sign operation; the library
   default is the deterministic variant (`rnd = 0`) unless `sign_mldsa_rnd` is

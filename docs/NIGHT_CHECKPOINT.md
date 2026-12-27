@@ -238,11 +238,38 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   unaudited.
 - Time at M12.1 completion: 2026-12-27 06:34 +06.
 
+## M13 delivered (atlas-sigil, v0.6.0)
+- Downgrade protection found while reviewing M12: a v2 public identity previously accepted a
+  legacy Ed25519-only trailer/signature, so an attacker could strip the ML-DSA-65 half. Fixed
+  additively without a wire-format change:
+  - Library (`src/sigil2.c`): `expected_hybrid_signer` must reference an identity with an
+    ML-DSA-65 key (else `"expected hybrid signer identity has no ML-DSA-65 key"`); a legacy v1
+    trailer is refused when `expected_hybrid_signer` is set (`"legacy Ed25519-only trailer refused
+    for v2 expected identity (downgrade protection)"`). Legacy trailers remain accepted via the
+    bare Ed25519 `expected_signer` field, which is the library's explicit opt-in.
+  - CLI (`src/main.c`): `open` and `verify` add `--allow-legacy-signature`. With a v2 `--pub`,
+    legacy Ed25519-only trailers/signatures are refused by default and accepted with that flag
+    plus a stderr warning. Without the flag the CLI passes both `expected_signer` and
+    `expected_hybrid_signer`; with it, only the bare Ed25519 key. Help text updated.
+  - Tests: `tests/test_sigil2.c` 208 checks (+1 net: legacy trailer with v2 expected identity
+    now expected to fail, including both expected fields set). `tests/test_v2_cli.sh`: legacy
+    detached signature and legacy trailer with v2 `--pub` fail by default (no output file left),
+    succeed with `--allow-legacy-signature`, and emit a warning. Legacy v1 public-key paths
+    unchanged.
+  - Honest status: policy-level mitigation, not a format change; users who pass
+    `--allow-legacy-signature` or a bare Ed25519 key explicitly give up post-quantum sender
+    authentication for those artifacts. Everything remains unaudited.
+- VERSION 0.6.0 (Makefile, src/main.c, tests, README, CRYPTO, SPEC).
+- Verification (2026-12-27 ~06:36-06:39 +06): `make test` ALL PASS (sigil2 208, fuzz 312,
+  mldsa65 67, mlkem768 17, curve 97, CLI/legacy/v2 CLI/GUI); `make sanitize` ALL PASS (GUI
+  skipped as before); release binary rebuilt warning-free afterwards.
+- Time at M13 completion: 2026-12-27 06:39 +06.
+
 ## Next exact step
-M12 and M12.1 are complete and committed. Candidate next additive improvements (pick by
-value/risk):
-(1) extract a reusable deterministic/hedged signing helper so seal/sign share code and add a
-signature-suite/id registry for future algorithms; (2) constant-time/audit review notes for the
-hybrid verify path and ML-DSA-65 (e.g. compile with extra warnings, add adversarial tests);
-(3) multi-recipient envelope mode (new mode id) or multi-signer trailer; (4) update
-docs/NIGHT_REPORT.md with M11–M12.1 if the shift ends. Keep NIGHT_DONE absent; never push.
+M11–M13 are complete and committed. Automation expires 09:23 +06; keep NIGHT_DONE absent and
+never push. Candidate next additive improvements (pick by value/risk):
+(1) constant-time/audit review notes for the hybrid verify path and ML-DSA-65 (extra warnings,
+adversarial tests for trailer/detached edge cases); (2) extract a reusable deterministic/hedged
+signing helper shared by seal/sign and a small signature-suite registry; (3) secret-key-at-rest
+encryption (new `ASK3` identity version, passphrase-wrapped key file) or multi-recipient
+envelope mode (new mode id); (4) update docs/NIGHT_REPORT.md with M11–M13.

@@ -731,10 +731,11 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
             sg2_options onlyhyb = oopt;
             onlyhyb.expected_signer = NULL;
             onlyhyb.expected_hybrid_signer = &signer_id;
-            check(open_buf(lct, lctlen, &onlyhyb, &lpt, &lptlen, err, sizeof err) == 0 &&
-                  lptlen == sizeof msg - 1 && memcmp(lpt, msg, lptlen) == 0,
-                  "legacy trailer open with v2 public identity");
-            free(lpt); lpt = NULL;
+            check(open_buf(lct, lctlen, &onlyhyb, &lpt, &lptlen, err, sizeof err) == -1,
+                  "legacy trailer refused for v2 expected identity (downgrade)");
+            onlyhyb.expected_signer = signer_pub;
+            check(open_buf(lct, lctlen, &onlyhyb, &lpt, &lptlen, err, sizeof err) == -1,
+                  "legacy trailer refused when both expected signers set (downgrade)");
         }
         bad = lopen; bad.expected_signer = other_pub;
         check(open_buf(lct, lctlen, &bad, &lpt, &lptlen, err, sizeof err) == -1,

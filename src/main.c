@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.5.1"
+#define SIGIL_VERSION "0.6.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -48,15 +48,18 @@ static void print_usage(FILE *out) {
             "      --sign-key signs with hybrid Ed25519 + ML-DSA-65 (legacy v1 keys\n"
             "      produce an Ed25519-only trailer).  Optional: --argon2-mem KiB\n"
             "      (default 65536), --argon2-time N (3), --argon2-lanes N (1).\n"
-            "  atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER])\n"
-            "                   [--in FILE] [--out FILE]\n"
-            "      Verify and decrypt a v2 binary envelope (legacy Ed25519 trailers\n"
-            "      and hybrid Ed25519 + ML-DSA-65 trailers are both accepted).\n"
+            "  atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER]\n"
+            "                   [--allow-legacy-signature]) [--in FILE] [--out FILE]\n"
+            "      Verify and decrypt a v2 binary envelope.  A v2 public identity\n"
+            "      requires a hybrid Ed25519 + ML-DSA-65 trailer; legacy Ed25519-only\n"
+            "      trailers are accepted with a v1 public key or --allow-legacy-signature.\n"
             "  atlas-sigil sign --key PRIVATE [--in FILE] [--out FILE]\n"
             "      Detached hybrid Ed25519 + ML-DSA-65 signature (legacy v1 keys\n"
             "      produce an Ed25519-only signature).\n"
             "  atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]\n"
-            "      Verify a detached signature, legacy or hybrid (exit 0 valid, 1 invalid).\n"
+            "                     [--allow-legacy-signature]\n"
+            "      Verify a detached signature (exit 0 valid, 1 invalid).  A v2 public\n"
+            "      identity requires a hybrid signature unless --allow-legacy-signature.\n"
             "  atlas-sigil hash [--in FILE]    SHA-256, SHA3-256, SHA-512, BLAKE2b-512\n"
             "  atlas-sigil bench               Measure primitives and Argon2id default\n"
             "  atlas-sigil --status [--json]   Publish status and print it\n"
@@ -1024,9 +1027,11 @@ cleanup:
 static int cmd_open(int argc, char **argv) {
     const char *seed_file = NULL, *key_path = NULL, *pub_path = NULL;
     const char *in_path = NULL, *out_path = NULL;
+    int allow_legacy_sig = 0;
     for (int i = 0; i < argc; i++) {
         const char *arg = argv[i];
         const char **slot = NULL;
+        if (strcmp(arg, "--allow-legacy-signature") == 0) { allow_legacy_sig = 1; continue; }
         if (strcmp(arg, "--seed-file") == 0) slot = &seed_file;
         else if (strcmp(arg, "--key") == 0) slot = &key_path;
         else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
@@ -1075,7 +1080,11 @@ static int cmd_open(int argc, char **argv) {
         if (pub_path) {
             if (load_public_id("expected signer public key", pub_path, &signer_pub) != 0) goto cleanup;
             opt.expected_signer = signer_pub.ed_pub;
-            if (signer_pub.has_mldsa) opt.expected_hybrid_signer = &signer_pub;
+            if (signer_pub.has_mldsa && !allow_legacy_sig) {
+                opt.expected_hybrid_signer = &signer_pub;
+            } else if (signer_pub.has_mldsa) {
+                fprintf(stderr, "atlas-sigil: warning: accepting legacy Ed25519-only signatures for a v2 public identity (--allow-legacy-signature)\n");
+            }
         }
     }
     in_fd = input_open(in_path);
@@ -1241,9 +1250,11 @@ cleanup:
 
 static int cmd_verify(int argc, char **argv) {
     const char *pub_path = NULL, *sig_path = NULL, *in_path = NULL;
+    int allow_legacy_sig = 0;
     for (int i = 0; i < argc; i++) {
         const char *arg = argv[i];
         const char **slot = NULL;
+        if (strcmp(arg, "--allow-legacy-signature") == 0) { allow_legacy_sig = 1; continue; }
         if (strcmp(arg, "--pub") == 0) slot = &pub_path;
         else if (strcmp(arg, "--sig") == 0) slot = &sig_path;
         else if (strcmp(arg, "--in") == 0) slot = &in_path;
@@ -1280,6 +1291,13 @@ static int cmd_verify(int argc, char **argv) {
         sigfile[SG2_SIG_OFF_VERSION] == 1u &&
         sigfile[SG2_SIG_OFF_ALG] == (uint8_t)SG2_SIG_ALG_ED25519) {
         legacy = 1;
+        if (pub.has_mldsa && !allow_legacy_sig) {
+            fprintf(stderr, "atlas-sigil: legacy Ed25519-only signature refused for a v2 public identity (downgrade protection; pass --allow-legacy-signature to accept)\n");
+            return 1;
+        }
+        if (pub.has_mldsa) {
+            fprintf(stderr, "atlas-sigil: warning: accepting legacy Ed25519-only signature for a v2 public identity\n");
+        }
         if (sg_ct_equal(sigfile + SG2_SIG_OFF_ED_PUB, pub.ed_pub, 32) != 0) {
             fprintf(stderr, "atlas-sigil: signature was made by a different key\n");
             return 1;

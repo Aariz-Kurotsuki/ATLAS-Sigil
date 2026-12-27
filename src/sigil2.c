@@ -655,6 +655,10 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
         set_err(err_out, err_n, "inconsistent expected signer identities");
         return -1;
     }
+    if (opt->expected_hybrid_signer && !opt->expected_hybrid_signer->has_mldsa) {
+        set_err(err_out, err_n, "expected hybrid signer identity has no ML-DSA-65 key");
+        return -1;
+    }
     memcpy(hdr, fixed, sizeof fixed);
 
     if (mode == SG2_MODE_SEED) {
@@ -807,6 +811,15 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
         memcpy(trailer, thdr, sizeof thdr);
         if (thdr[SG2_SIG_OFF_VERSION] == 1u &&
             thdr[SG2_SIG_OFF_ALG] == (uint8_t)SG2_SIG_ALG_ED25519) {
+            /* Downgrade protection: an expected v2 identity (with an ML-DSA-65
+             * key) requires a hybrid trailer.  Legacy trailers are accepted only
+             * when the caller supplies the bare Ed25519 key in expected_signer
+             * (an explicit opt-in to classical-only authentication). */
+            if (opt->expected_hybrid_signer) {
+                set_err(err_out, err_n,
+                        "legacy Ed25519-only trailer refused for v2 expected identity (downgrade protection)");
+                goto cleanup;
+            }
             rest = SG2_SIG_TRAILER_V1_SIZE - sizeof thdr;
             if (read_full(in_fd, trailer + sizeof thdr, rest) != 0) {
                 set_err(err_out, err_n, "truncated signature trailer");
