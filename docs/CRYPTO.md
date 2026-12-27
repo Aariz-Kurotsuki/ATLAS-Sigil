@@ -634,6 +634,12 @@ atlas-sigil --help
   key does not reveal other recipients' secrets (each slot has its own
   X25519 + ML-KEM-768 ephemeral exchange), though a future break of the chunk
   AEAD would affect all recipients. Signatures cover the whole header.
+  Slot matching stops at the first slot that authenticates, so a local observer
+  who can time `open` can learn the index of the matching slot (the recipient
+  count and slot order are not hidden; identities are not stored). Multi-
+  recipient envelopes may use encrypted `ASKE` recipient and signer keys; the
+  keys are unlocked into process memory for the command as with other modes,
+  and a wrong or missing key passphrase fails closed.
 - **Downgrade protection is CLI/library policy, not a new wire version.** A
   v2 public identity refuses legacy Ed25519-only trailers and detached
   signatures by default; accepting them requires the explicit

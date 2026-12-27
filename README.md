@@ -137,6 +137,11 @@ atlas-sigil verify --pub enc.pub --sig enc.sig --in note.txt
 atlas-sigil keywrap --key sender.key --passphrase-file keypass.txt --out sender.enc.key
 atlas-sigil keywrap --key sender.enc.key --key-passphrase-file keypass.txt \
     --passphrase-file newpass.txt --out sender.enc.key
+
+# Multi-recipient envelopes can mix plaintext and encrypted recipient keys.
+atlas-sigil seal --pub enc.pub --pub alice.pub --in note.txt --out enc-team.sigil2
+atlas-sigil open --key enc.key --key-passphrase-file keypass.txt \
+    --in enc-team.sigil2 --out note.txt
 ```
 
 - `--in` / `--out` default to stdin/stdout; `-` means the same.

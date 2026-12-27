@@ -436,12 +436,38 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
     (all passed).
 - Docs updated: NIGHT_REPORT follow-up paragraph, HARDENING §6 long-run line, this checkpoint.
 
+## M16.3 follow-up (encrypted-key/multi interaction tests + honest limits, 2026-12-27 07:22 +06)
+- `tests/test_v2_cli.sh` new block after the signed-multi checks:
+  - Signed multi envelope with an encrypted signer (`enc.key` + `--key-passphrase-file`) AND
+    an encrypted recipient (`encalice.pub`/`encalice.key`) alongside a plaintext recipient
+    (`carol`): header 415302010301, size 18 + 2*1168 + 4 + MSGLEN + 16 + 5363; opens as
+    encrypted recipient with passphrase and as plaintext recipient with signer `enc.pub`;
+    wrong recipient-key passphrase fails with no output; missing passphrase for the encrypted
+    recipient key fails with no output; wrong signer identity (`signer.pub`) fails with no
+    output.
+  - `keywrap`-derived key as a multi slot: keygen `dave`, keywrap `dave.key` -> `dave.wrapped.key`
+    under KEYPASS2 (8192 KiB/t=1/p=1), seal multi to `dave.pub` + `carol.pub`; open with
+    `dave.wrapped.key` + KEYPASS2 roundtrips; open without passphrase fails with no output;
+    open as carol roundtrips. (keywrap prints its normal "wrote encrypted private key" line.)
+  - No application code changes needed; `sh tests/test_v2_cli.sh ./atlas-sigil` passed.
+- Docs: `docs/CRYPTO.md` §8 multi-recipient bullet now states the slot-order timing visibility
+  (open stops at the first matching slot, so a local observer can learn the matching slot index;
+  count/order are not hidden, identities are not stored) and that multi envelopes may use
+  encrypted ASKE recipient/signer keys (unlocked in process memory; wrong/missing passphrase
+  fails closed). `README.md` CLI examples add a multi-recipient + encrypted recipient key snippet.
+- Verification (2026-12-27 07:22 +06): `make test` ALL PASS (sigil2 284, fuzz 432, mldsa65 67 incl. 17 ACVP,
+  mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy CLI/sigil, v2 CLI, GUI argument tests);
+  `make sanitize` ALL PASS, 0 sanitizer diagnostics (GUI skipped); release rebuilt warning-free,
+  atlas-sigil / atlas-sigil-gui 0.9.0; working tree committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus docs, fuzz-extension and CLI-boundary follow-ups are complete (v0.9.0) and committed
-locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next
-additive improvements (pick by value/risk):
-(1) review whether any test gaps remain for the encrypted-key/multi interaction (e.g. signed
-multi with encrypted signer and encrypted recipient keys together, keywrap of a key used in a
-multi envelope); (2) consider a user-facing doc example for multi-recipient + encrypted keys;
-(3) re-read docs/CRYPTO.md §8 for missing honest limits for M15/M16 CLI edge cases;
-(4) only if clearly valuable and small: an envelope inspection/dry-run option.
+M0–M16 plus docs, fuzz-extension, CLI-boundary and encrypted-key/multi follow-ups are complete
+(v0.9.0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never
+push. Candidate next additive improvements (pick by value/risk):
+(1) re-read the CLI key/passphrase file guards for remaining edge cases (e.g. `seal --pub`
+repeated with one bad public key leaves no output; `open --seed-file` with `--key` rejected;
+argon2 options on `keywrap` without plaintext/new passphrase handled) and add tests where gaps
+exist; (2) check `docs/SPEC.md`/`docs/CRYPTO.md` consistency with all M14–M16 CLI behaviours;
+(3) only if small and clearly useful: an envelope header inspection subcommand (would expose
+mode/flags/count without decrypting) — weigh against bloat; (4) longer fuzz run with more
+recipient iterations as a final soak before the user returns.

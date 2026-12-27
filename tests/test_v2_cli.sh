@@ -331,6 +331,72 @@ if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/enc.pub" \
 fi
 [ ! -e "$TMP/multi-wrongsigner.pt" ] || fail "signed multi wrong signer left output"
 
+# Encrypted signer and encrypted recipients together in a signed multi envelope.
+"$BIN" seal --pub "$TMP/encalice.pub" --pub "$TMP/carol.pub" \
+    --sign-key "$TMP/enc.key" --key-passphrase-file "$KEYPASS" \
+    --in "$TMP/msg" --out "$TMP/multi-encsigned.ct" ||
+    fail "seal signed multi with encrypted signer and recipient"
+[ "$(hdr6 "$TMP/multi-encsigned.ct")" = "415302010301" ] ||
+    fail "encrypted signed multi header"
+MULTI_ENC_SIZE="$(fsize "$TMP/multi-encsigned.ct")"
+[ "$MULTI_ENC_SIZE" = "$((18 + 2 * 1168 + 4 + MSGLEN + 16 + 5363))" ] ||
+    fail "encrypted signed multi size: $MULTI_ENC_SIZE"
+"$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$KEYPASS" \
+    --pub "$TMP/enc.pub" --in "$TMP/multi-encsigned.ct" \
+    --out "$TMP/multi-encsigned-alice.pt" ||
+    fail "open encrypted signed multi as encrypted recipient"
+cmp -s "$TMP/msg" "$TMP/multi-encsigned-alice.pt" ||
+    fail "encrypted signed multi alice roundtrip"
+"$BIN" open --key "$TMP/carol.key" --pub "$TMP/enc.pub" \
+    --in "$TMP/multi-encsigned.ct" --out "$TMP/multi-encsigned-carol.pt" ||
+    fail "open encrypted signed multi as plaintext recipient"
+cmp -s "$TMP/msg" "$TMP/multi-encsigned-carol.pt" ||
+    fail "encrypted signed multi carol roundtrip"
+if "$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$KEYWRONG" \
+        --pub "$TMP/enc.pub" --in "$TMP/multi-encsigned.ct" \
+        --out "$TMP/multi-encsigned-wrong.pt" 2>/dev/null; then
+    fail "signed multi opened with wrong recipient-key passphrase"
+fi
+[ ! -e "$TMP/multi-encsigned-wrong.pt" ] ||
+    fail "wrong recipient-key passphrase left output"
+if "$BIN" open --key "$TMP/encalice.key" --pub "$TMP/enc.pub" \
+        --in "$TMP/multi-encsigned.ct" --out "$TMP/multi-encsigned-nopass.pt" 2>/dev/null; then
+    fail "signed multi opened with encrypted key without passphrase"
+fi
+[ ! -e "$TMP/multi-encsigned-nopass.pt" ] ||
+    fail "encrypted key without passphrase left output"
+if "$BIN" open --key "$TMP/carol.key" --pub "$TMP/signer.pub" \
+        --in "$TMP/multi-encsigned.ct" --out "$TMP/multi-encsigned-badsigner.pt" 2>/dev/null; then
+    fail "encrypted signed multi accepted wrong signer identity"
+fi
+[ ! -e "$TMP/multi-encsigned-badsigner.pt" ] ||
+    fail "encrypted signed multi wrong signer left output"
+
+# A keywrap-derived key (converted from plaintext) as a multi-recipient slot.
+"$BIN" keygen --out "$TMP/dave.key" --pub "$TMP/dave.pub" >/dev/null ||
+    fail "keygen dave"
+"$BIN" keywrap --key "$TMP/dave.key" --passphrase-file "$KEYPASS2" \
+    --out "$TMP/dave.wrapped.key" --argon2-mem 8192 --argon2-time 1 \
+    --argon2-lanes 1 || fail "keywrap dave key"
+"$BIN" seal --pub "$TMP/dave.pub" --pub "$TMP/carol.pub" \
+    --in "$TMP/msg" --out "$TMP/multi-kw.ct" ||
+    fail "seal multi with keywrapped recipient"
+"$BIN" open --key "$TMP/dave.wrapped.key" --key-passphrase-file "$KEYPASS2" \
+    --in "$TMP/multi-kw.ct" --out "$TMP/multi-kw-dave.pt" ||
+    fail "open multi with keywrapped recipient key"
+cmp -s "$TMP/msg" "$TMP/multi-kw-dave.pt" ||
+    fail "multi keywrapped recipient roundtrip"
+if "$BIN" open --key "$TMP/dave.wrapped.key" \
+        --in "$TMP/multi-kw.ct" --out "$TMP/multi-kw-nopass.pt" 2>/dev/null; then
+    fail "keywrapped multi recipient opened without passphrase"
+fi
+[ ! -e "$TMP/multi-kw-nopass.pt" ] ||
+    fail "keywrapped recipient without passphrase left output"
+"$BIN" open --key "$TMP/carol.key" --in "$TMP/multi-kw.ct" \
+    --out "$TMP/multi-kw-carol.pt" || fail "open multi keywrap envelope as carol"
+cmp -s "$TMP/msg" "$TMP/multi-kw-carol.pt" ||
+    fail "multi keywrap carol roundtrip"
+
 # Recipient limit and malformed argument handling.
 if "$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
         --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
