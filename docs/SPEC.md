@@ -301,6 +301,55 @@ other invalid character or pair.
   installs only the CLI.
 - The GUI displays the prototype warning on every window.
 
+#### 5.6.1 v2 workspace, theme and animation
+
+- The window is a sidebar of seven pages — **01 Legacy**, **02 Seal**,
+  **03 Open**, **04 Sign**, **05 Verify**, **06 Keys**, **07 Inspect** —
+  with a custom header (animated sigil logo, title, "LIVE · NOT AUDITED"
+  pill), status bar and prototype warning. The legacy page keeps the seed
+  card, Encrypt/Decrypt tabs, Copy, Send to Decrypt, `Ctrl+Enter` and the
+  binary hex view.
+- A Cairo backdrop draws sparse glyph columns (at most 16 × 8), 20 nodes and
+  29 edges, a perspective floor grid, holographic rings, a scan sweep and a
+  decaying action pulse. It runs at about 20 fps (`50 ms` timer), only
+  queues redraws while mapped, is removed on window destroy, and is disabled
+  when `ATLAS_SIGIL_STATIC` is set and not `0`, or when
+  `gtk-enable-animations` is false.
+- **Keys** generates a plain ASK2 or ASKE-wrapped identity (passphrase
+  16–256 bytes; Argon2id defaults 64 MiB / 3 passes / 1 lane, accepted range
+  m 8192–262144, t 1–64, p 1–16). The private file is written mode 0600 and
+  the public file mode 0644, public first, removing the public file if the
+  private commit fails. Key inspection shows ASKE/ASK1/ASK2/ASP1/ASP2
+  metadata and SHA-256 fingerprints without displaying secret material.
+- **Seal** takes one recipient identity per line (1 → recipient mode,
+  more → multi-recipient mode, up to 16), or a 16–256 byte passphrase. An
+  optional sign card signs with a fresh 32-byte `pq_rnd`; it requires an
+  ASK2/ASKE key.
+- **Open** stages plaintext in a temporary 0600 file and publishes it
+  atomically; the first 256 KiB is previewed (hex for binary) with a note
+  when truncated. With an ASP2 expected signer the GUI first requires the
+  hybrid trailer; only if the user ticks allow-legacy and the engine refuses
+  with the downgrade-protection error does it rewind the input/output and
+  retry with the bare Ed25519 key. ASP1 identities accept only legacy
+  trailers.
+- **Sign** always produces a detached hybrid Ed25519 + ML-DSA-65 signature
+  (5363 bytes) over `SHA-512("ATLAS-SIGIL-V2-SIGN" || file)` using fresh OS
+  randomness; legacy ASK1 keys are refused. **Verify** refuses a 102-byte
+  legacy signature for an ASP2 identity unless allow-legacy is ticked, and
+  rejects hybrid signatures for ASP1 identities.
+- **Inspect** parses the v2 header only (format `0x02`), validates magic,
+  suite, mode, flags, chunk size/reserved and recipient count like the CLI,
+  and states that payload and signature are not authenticated; legacy files
+  are reported as unsupported.
+- Every file output goes through a staging temporary in the destination
+  directory (`mkstemp`, mode, write, `fsync`, close, atomic `rename`);
+  abort or error removes the temporary. Existing outputs require explicit
+  confirmation before replacement, and an output may not collide with its
+  input, key or signer path.
+- GUI tests cover `--version` / `--help` and were exercised manually under
+  Xvfb through keygen, seal, open, sign, verify, inspect, legacy round-trip
+  and the overwrite dialog.
+
 ### 5.7 Prototype limits
 
 - The KDF is fast; seeds shorter than 32 characters have less entropy, with 8
@@ -465,8 +514,10 @@ keys (`keywrap` converts/rekeys v2 keys only, atomically, in place allowed).
 Multi-recipient mode is new and unaudited: at most 16 recipients, header
 overhead 1168 bytes per recipient, open tries slots sequentially (linear in
 recipient count), and all recipients share one content key. `inspect`
-reports header metadata only and is not an authenticity check. The GUI still
-uses only the legacy v0.1 flow. Do not protect real secrets yet.
+reports header metadata only and is not an authenticity check. The GUI
+exposes the legacy v0.1 flow plus v2 Seal, Open, Sign, Verify, Keys and
+Inspect pages with the same fail-closed rules, atomic outputs and downgrade
+protection; it remains unaudited. Do not protect real secrets yet.
 
 ## 7. Guardrails
 

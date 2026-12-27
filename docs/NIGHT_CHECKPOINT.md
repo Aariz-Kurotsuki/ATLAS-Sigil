@@ -690,3 +690,31 @@ M0–M16 plus all follow-ups through M16.13 are complete (v0.9.0, library tests 
 push. The plan is complete and clean-build verified; no NIGHT_DONE marker is written. Keep records
 truthful, stay available for small high-value fixes only if something concrete appears, and
 otherwise keep status current without pushing.
+
+
+## GUI v2 workspace redesign (2026-12-27 ~13:35-14:00 +06)
+- Scope: `atlas-sigil-gui` only (plus docs). `src/gui.c` rewritten as shell (sidebar, custom header,
+  Cairo backdrop/logo with ~20 fps animation and `ATLAS_SIGIL_STATIC` opt-out, cyber theme, shared
+  widgets, file helpers, atomic output staging with overwrite confirmation, legacy flow preserved);
+  new `src/gui.h` and `src/gui_v2.c` add v2 pages Keys, Seal, Open, Sign, Verify, Inspect calling
+  the library directly. Makefile GUI target now links `src/gui_v2.c` and `-lm`.
+- Behaviour: GUI signing requires an ASK2/ASKE key (legacy ASK1 refused); Open with an ASP2 expected
+  signer requires a hybrid trailer and only retries with the bare Ed25519 key after explicit
+  allow-legacy; Verify applies the same downgrade rule; all outputs stage via temp + atomic rename;
+  Inspect parses v2 headers only and labels itself unauthenticated.
+- Bug fixed during smoke test: GTK wraps non-scrollable page bodies in a GtkViewport, so
+  `gtk_bin_get_child` on the scrolled page was not the body box; added `sgui_page_body()` storing
+  the body as page data. Removed an invalid `line-height` CSS property.
+- Verification: `make gui` warning-free; `./atlas-sigil-gui --version` → 0.9.0; `--help` shows
+  `Usage: atlas-sigil-gui`; full `make test` ALL PASS (all primitives, sigil2 330/0, fuzz 432/0,
+  CLI, legacy, v2 CLI, GUI args). Manual scripted run under Xvfb (GDK_BACKEND=x11, xdotool +
+  screenshot) exercised: Keygen (ASK2+ASKE, 0600/0644), Keys inspect, Seal recipient+signed
+  (6566 bytes; CLI open matches plaintext, CLI inspect agrees), Open (49 bytes 0600, plaintext
+  matches, hex preview), Sign via GUI (5363 bytes; CLI verify valid), Verify valid hybrid,
+  Verify legacy refusal with ASP2 then allow-legacy VALID with warning, Sign legacy ASK1 refusal
+  with no output, Inspect matching CLI, legacy Encrypt → Send to Decrypt → Decrypt round-trip,
+  overwrite dialog Cancel (hash unchanged) and Replace (new signature). GUI stderr empty for the
+  whole session; no stray temp files. Not exercised: Passphrase-mode Seal/Open, multi-recipient
+  Seal/Open, GUI Open's allow-legacy retry path, file chooser dialogs, small-window layout.
+- Docs updated: README Desktop app, docs/SPEC.md §5.6/§5.6.1 and §6 summary, docs/CRYPTO.md GUI
+  limit bullet. Committed locally; nothing pushed.

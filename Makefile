@@ -41,9 +41,9 @@ endif
 atlas-sigil: src/main.c $(ENGINE_SRC) $(ENGINE_HDR) $(CRYPTO_SRC) $(CRYPTO_HDR)
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/main.c $(ENGINE_SRC) $(CRYPTO_SRC) $(LDFLAGS)
 
-atlas-sigil-gui: src/gui.c $(MESSAGE_SRC) $(ENGINE_SRC) $(MESSAGE_HDR) $(ENGINE_HDR)
+atlas-sigil-gui: src/gui.c src/gui_v2.c src/gui.h $(MESSAGE_SRC) $(ENGINE_SRC) $(MESSAGE_HDR) $(ENGINE_HDR) $(CRYPTO_SRC) $(CRYPTO_HDR)
 ifeq ($(HAVE_GTK3),1)
-	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) $(GTK_CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/gui.c $(MESSAGE_SRC) $(ENGINE_SRC) $(GTK_LIBS) $(LDFLAGS)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) $(GTK_CFLAGS) -DSIGIL_VERSION=\"$(VERSION)\" -o $@ src/gui.c src/gui_v2.c $(MESSAGE_SRC) $(ENGINE_SRC) $(CRYPTO_SRC) $(GTK_LIBS) -lm $(LDFLAGS)
 else
 	@echo "atlas-sigil-gui needs GTK3 development files (pkg-config gtk+-3.0)." >&2; exit 1
 endif

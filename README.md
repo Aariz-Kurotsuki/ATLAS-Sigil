@@ -10,8 +10,9 @@ It ships as two front ends over the same C99 engine:
   plus the v2 "Constellation" envelope: hybrid X25519 + ML-KEM-768 recipient
   encryption, Argon2id passphrase mode, multi-recipient envelopes, hybrid
   Ed25519 + ML-DSA-65 signatures, hashing and benchmarks.
-- **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
-  the legacy v0.1 text format (unchanged in v0.4).
+- **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop workspace:
+  the legacy v0.1 Encrypt/Decrypt flow plus v2 Keygen/Inspect, Seal, Open,
+  Sign and Verify pages with a live cyber backdrop.
 
 > **Stage: v0.9 experimental (unreviewed, not audited).** The v2 envelope is
 > implemented end-to-end from standard primitives written from scratch and
@@ -214,7 +215,11 @@ atlas-sigil --status [--json]
 ./atlas-sigil-gui    # or launch "ATLAS-Sigil" from the menu after make install
 ```
 
-The GTK3 app is unchanged and still uses the legacy v0.1 flow:
+The GTK3 app is a single window with a sidebar of seven pages over an
+animated cyber backdrop (Cairo glyph rain, constellation nodes, perspective
+grid, scan sweep). Set `ATLAS_SIGIL_STATIC=1` to freeze the animation.
+
+**01 · Legacy** — the original v0.1 flow, unchanged:
 
 - **Seed card:** type or paste 8–32 characters from the 84-character seed
   alphabet, or press **Random** for a fresh 32-character seed. The seed is
@@ -228,11 +233,38 @@ The GTK3 app is unchanged and still uses the legacy v0.1 flow:
   text fails closed with no plaintext shown.
 - **Binary plaintext:** non-UTF-8 decrypted bytes are shown in a hex view and
   the copy button becomes **Copy hex**.
-- **Prototype warning:** the GUI states that this is a custom v0.1 cipher with
-  a fast KDF and must not protect real secrets.
 
-The GUI calls the in-memory message API directly and never shells out to the
-CLI. GUI and CLI share the legacy wire format. `make install` writes the
+**02 · Seal** — write a v2 binary envelope: passphrase mode (Argon2id, 16–256
+byte passphrase) or recipient mode (one public identity per line, up to 16
+for multi-recipient). An optional sign card adds a hybrid Ed25519 + ML-DSA-65
+trailer using an ASK2/ASKE signing key.
+
+**03 · Open** — verify and open a v2 envelope with a passphrase or recipient
+private key. The plaintext is staged in a temporary file, published
+atomically at mode 0600, and the first 256 KiB is previewed (text, or hex for
+binary). An optional expected signer (ASP2) requires a hybrid trailer;
+legacy Ed25519-only trailers from that v2 identity are refused unless the
+explicit allow-legacy checkbox is ticked.
+
+**04 · Sign** — detached hybrid signature over a file (requires an ASK2 or
+ASKE key; legacy ASK1 keys are refused with a clear message).
+
+**05 · Verify** — check a detached signature against an ASP1/ASP2 identity.
+Legacy 102-byte signatures are refused for v2 identities unless explicitly
+allowed.
+
+**06 · Keys** — generate an ASK2 identity (optionally ASKE-encrypted with
+Argon2id parameters) and inspect private/public key metadata and SHA-256
+fingerprints without showing secret material.
+
+**07 · Inspect** — show v2 header metadata (mode, flags, recipients, chunk
+size, header bytes, file size). Payload and signature are not authenticated.
+
+All GUI file outputs are written to a temporary file and renamed atomically;
+replacing an existing file requires confirmation, and outputs may never
+overwrite their own inputs or keys. Passphrases and keys stay in process
+memory and are never placed in argv, logs or status files. The GUI calls the
+engine directly and never shells out to the CLI. `make install` writes the
 launcher with the absolute installed binary path.
 
 ## Design and documents

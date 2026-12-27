@@ -680,8 +680,9 @@ atlas-sigil --help
   signing but remains interactive.
 - **No independent v2 vectors exist.** The format is our own, tested against
   itself and by negative tests. Review the code before trusting it.
-- **GUI** still exposes only the legacy v0.1 flow; it builds and its tests
-  pass, but v2 is CLI-only in this release.
+- **GUI** exposes the legacy v0.1 flow and v2 Seal/Open/Sign/Verify/Keys/
+  Inspect pages. Like the CLI it is unaudited, v2 signing requires an ASK2 or
+  ASKE key, and legacy ASK1 keys cannot sign in the GUI.
 - **Argon2id default cost** was measured on the development machine
   (see `./atlas-sigil bench`); tune `--argon2-mem` / `--argon2-time` for
   your hardware and threat model within the accepted bounds.
