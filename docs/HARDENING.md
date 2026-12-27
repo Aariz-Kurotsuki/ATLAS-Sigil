@@ -184,5 +184,15 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   a middle slot (slot 14) and the last slot (slot 15), rejection of a non-recipient with the
   exact error string, and exact `"invalid multi-recipient count in header"` errors for header
   counts 0 and 17 (also asserted on the 2-recipient envelope).
+- **Library header-validation errors (post-M16.10):** `tests/test_sigil2.c` `test_header_errors()`
+  asserts exact fail-closed errors for empty input, truncated fixed headers (5/13 bytes), seed
+  header missing its body and one byte short of 46 bytes with valid Argon2 parameters, recipient
+  header short and 1133 bytes, multi header short in count/entries, signed flag in seed mode
+  (library `sg2_open_fd`), signed recipient/multi headers without an expected signer, and
+  bad magic/version/suite/mode/flags/chunk-size/reserved fields. Existing unsigned-with-expected-
+  signer and signed-without-signer checks in recipient and multi modes now assert exact messages.
+  Sanitizer value: the first `make sanitize` run caught a stack-buffer-overflow read in the new
+  test itself (two truncation cases passed 24/16 as length with a 14-byte stack array); fixed
+  with correctly sized buffers and the sanitizer rerun was clean.
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

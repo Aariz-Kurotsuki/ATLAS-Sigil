@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 08:11
+Updated: 2026-12-27 08:25
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -584,8 +584,39 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   argument tests); `make sanitize` ALL PASS with 0 diagnostics; release rebuilt warning-free
   (0.9.0); static analyzers not rerun (no `src/` changes). Committed locally, nothing pushed.
 
+## M16.10 follow-up (library header-validation error suite, 2026-12-27 08:21 +06)
+- Added `mk_fixed_hdr()` and `test_header_errors()` in `tests/test_sigil2.c` (called from main
+  before `test_multi()`), 20 new checks -> **310 passed, 0 failed**:
+  - empty input exact `"empty input (not a v2 envelope)"`; 5-byte and 13-byte headers ->
+    `"truncated v2 header"`; 14-byte seed header missing its body -> truncated; 45-byte seed
+    header with valid Argon2 parameters (m=65536, t=3, p=1) -> truncated;
+  - recipient 24-byte header and 1133-byte header -> truncated; multi 14-byte (no count),
+    16-byte (short count) and count=2 with only one full entry -> truncated;
+  - library `sg2_open_fd` rejects signed flag in seed mode with exact
+    `"signed flag invalid in seed mode"`; signed recipient/multi without expected signer ->
+    `"signed envelope requires the signer public key"`;
+  - fixed-header field errors: bad magic, bad version, bad suite, bad mode, bad flags, bad
+    chunk size, nonzero reserved byte, each with exact message.
+  - Tightened existing checks to assert exact messages: unsigned recipient with expected signer
+    (both variants) and unsigned multi with expected signer -> `"signature required but envelope
+    is not signed"`; signed recipient and signed multi without expected signer ->
+    `"signed envelope requires the signer public key"`.
+- Updated README and CRYPTO test tables (290 -> 310) and HARDENING §6.
+- Verification sequence: first `make tests/test_sigil2 && ./tests/test_sigil2` 310/0 and
+  `make test` ALL PASS at 08:20-08:21 +06; first `make sanitize` at 08:21-08:22 +06 **caught a
+  real test bug** (ASan stack-buffer-overflow read in `write_full` from `open_buf`): the
+  recipient 24-byte and multi 16-byte truncation checks passed 24/16 as length with the 14-byte
+  stack buffer `h`. Fixed by copying the fixed header into correctly sized `r24[24]` / `m16[16]`
+  buffers; test logic/expected errors unchanged.
+- Clean verification after fix (08:24-08:27 +06): `./tests/test_sigil2` 310/0 (normal and
+  sanitizer builds); `make sanitize` ALL PASS, 0 diagnostics; `make test` ALL PASS (sigil2 310,
+  fuzz 432, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy
+  CLI/sigil, v2 CLI, GUI argument tests); release rebuilt warning-free (`atlas-sigil 0.9.0`,
+  `atlas-sigil-gui 0.9.0`); no `src/` changes so static analyzers not rerun. Committed locally,
+  nothing pushed.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.9 are complete (v0.9.0, library tests 290) and committed
+M0–M16 plus all follow-ups through M16.10 are complete (v0.9.0, library tests 310) and committed
 locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next
 steps: (1) any genuinely valuable small gap/test or docs drift that appears; (2) final
 clean-tree/version check before the user returns; otherwise record status truthfully without

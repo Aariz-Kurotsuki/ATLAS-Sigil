@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 08:11 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, a 300-iteration fuzz soak, and the library-level 16-recipient boundary test)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 08:11 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, a 300-iteration fuzz soak, the library-level 16-recipient boundary test, and the library header-validation error suite)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -214,6 +214,15 @@ Added library coverage for the full 16-recipient envelope: exact header/envelope
 LE32 count, opening from the first, a middle and the last slot, non-recipient rejection, and
 exact error strings for header counts 0 and 17 and for a mismatched recipient key. `sigil2`
 library checks are now 290; `make test` and `make sanitize` pass.
+
+### Post-M16 follow-up 10: library header-validation error suite
+
+Added `test_header_errors()` covering exact fail-closed errors for empty input, truncated seed/
+recipient/multi headers at their boundaries, signed flag in seed mode, signed headers without an
+expected signer, and fixed-header field errors; tightened existing signer-requirement checks to
+exact messages. `sigil2` library checks are now 310. The first sanitizer run caught a
+stack-buffer-overflow read in the new test itself (length 24/16 passed with a 14-byte buffer);
+after fixing the test buffers, `make sanitize` reported 0 diagnostics and `make test` passed.
 
 ## Repository state at end of shift
 

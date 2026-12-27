@@ -43,7 +43,7 @@ Implemented from scratch in `src/`, with tests in `tests/`:
 | X25519, Ed25519 | `curve25519.c` | 97 |
 | ML-KEM-768 (FIPS 203) | `mlkem.c` | 17 incl. 7 official ACVP vectors |
 | ML-DSA-65 (FIPS 204) | `mldsa.c` | 67 incl. 17 official ACVP vectors |
-| v2 "Constellation" envelope | `sigil2.c` | 290 library + fuzz + CLI script |
+| v2 "Constellation" envelope | `sigil2.c` | 310 library + fuzz + CLI script |
 
 The **v2 envelope (format `0x02`)** provides:
 

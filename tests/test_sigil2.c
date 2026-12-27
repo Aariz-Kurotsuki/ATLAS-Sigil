@@ -702,8 +702,9 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
             check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
                   "inconsistent expected signers rejected");
             bad = oopt; bad.expected_signer = NULL; bad.expected_hybrid_signer = NULL;
-            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
-                  "signed without expected signer rejected");
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "signed envelope requires the signer public key") == 0,
+                  "signed without expected signer rejected with message");
         }
         /* header/epk/ct_kem tamper */
         {
@@ -768,9 +769,13 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
         check(seal_buf((const uint8_t *)"x", 1, &opt, rnd, 64, &ct, &ctlen, err, sizeof err) == 0, "unsigned base seal");
         {
             sg2_options bad = oopt; bad.expected_signer = signer_pub;
-            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "unsigned with expected signer rejected");
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "signature required but envelope is not signed") == 0,
+                  "unsigned with expected signer rejected with message");
             bad = oopt; bad.expected_signer = NULL;
-            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "unsigned with expected hybrid identity rejected");
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "signature required but envelope is not signed") == 0,
+                  "unsigned with expected hybrid identity rejected with message");
         }
         /* tampering flags byte to claim signed -> parse/trailing failure */
         {
@@ -958,6 +963,154 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
 }
 
 /* --- multi-recipient mode tests --- */
+static void mk_fixed_hdr(uint8_t out[SG2_FIXED_HDR_SIZE], uint8_t mode,
+                         uint8_t flags) {
+    memset(out, 0, SG2_FIXED_HDR_SIZE);
+    out[0] = 'A';
+    out[1] = 'S';
+    out[2] = (uint8_t)SG2_VERSION;
+    out[3] = (uint8_t)SG2_SUITE_XCHACHA_POLY1305;
+    out[4] = mode;
+    out[5] = flags;
+    out[6] = 0x00; out[7] = 0x00; out[8] = 0x10; out[9] = 0x00; /* 1 MiB */
+}
+
+static void test_header_errors(void) {
+    static const uint8_t seed_pw[] = "0123456789abcdef";
+    sg2_options opt;
+    uint8_t h[SG2_FIXED_HDR_SIZE], *pt = NULL;
+    size_t ptlen = 0;
+    char err[160];
+
+    sg2_options_init(&opt);
+    opt.mode = SG2_MODE_SEED;
+    opt.passphrase = seed_pw;
+    opt.passphrase_len = sizeof seed_pw - 1;
+    memset(err, 0, sizeof err);
+
+    /* Empty and truncated fixed headers. */
+    check(open_buf(NULL, 0, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          pt == NULL && strcmp(err, "empty input (not a v2 envelope)") == 0,
+          "empty input exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0);
+    check(open_buf(h, 5, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "truncated v2 header") == 0,
+          "5-byte header truncated error");
+    check(open_buf(h, 13, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "truncated v2 header") == 0,
+          "13-byte header truncated error");
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "truncated v2 header") == 0,
+          "seed header missing body truncated error");
+
+    /* Seed header one byte short of its full 46 bytes, valid Argon2 params. */
+    {
+        uint8_t sh[SG2_SEED_HDR_SIZE - 1];
+        memset(sh, 0, sizeof sh);
+        memcpy(sh, h, SG2_FIXED_HDR_SIZE);
+        sh[14 + 2] = 0x01; /* m = 65536 KiB */
+        sh[22] = 3;        /* t = 3 */
+        sh[26] = 1;        /* p = 1 */
+        check(open_buf(sh, sizeof sh, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "truncated v2 header") == 0,
+              "seed header 45 bytes truncated error");
+    }
+
+    /* Recipient header short and one byte short of its full 1134 bytes. */
+    mk_fixed_hdr(h, SG2_MODE_RECIPIENT, 0);
+    {
+        uint8_t r24[24];
+        memset(r24, 0, sizeof r24);
+        memcpy(r24, h, SG2_FIXED_HDR_SIZE);
+        check(open_buf(r24, sizeof r24, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "truncated v2 header") == 0,
+              "recipient header short truncated error");
+    }
+    {
+        uint8_t *rb = calloc(SG2_RECIPIENT_HDR_SIZE - 1, 1);
+        if (!rb) { check(0, "recipient trunc alloc"); }
+        else {
+            memcpy(rb, h, SG2_FIXED_HDR_SIZE);
+            check(open_buf(rb, SG2_RECIPIENT_HDR_SIZE - 1, &opt, &pt, &ptlen,
+                           err, sizeof err) == -1 &&
+                  strcmp(err, "truncated v2 header") == 0,
+                  "recipient header 1133 bytes truncated error");
+            free(rb);
+        }
+    }
+
+    /* Multi header truncated in the count and in the entry array. */
+    mk_fixed_hdr(h, SG2_MODE_MULTI, 0);
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "truncated v2 header") == 0,
+          "multi header missing count truncated error");
+    {
+        uint8_t m16[16];
+        memset(m16, 0, sizeof m16);
+        memcpy(m16, h, SG2_FIXED_HDR_SIZE);
+        check(open_buf(m16, sizeof m16, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "truncated v2 header") == 0,
+              "multi header short count truncated error");
+    }
+    {
+        size_t n = SG2_MULTI_PREFIX_SIZE + SG2_MULTI_ENTRY_SIZE; /* count 2, 1 entry */
+        uint8_t *mb = calloc(n, 1);
+        if (!mb) { check(0, "multi trunc alloc"); }
+        else {
+            memcpy(mb, h, SG2_FIXED_HDR_SIZE);
+            mb[14] = 2;
+            check(open_buf(mb, n, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "truncated v2 header") == 0,
+                  "multi header partial entries truncated error");
+            free(mb);
+        }
+    }
+
+    /* Signed flag validation before decoding the body. */
+    mk_fixed_hdr(h, SG2_MODE_SEED, SG2_FLAG_SIGNED);
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "signed flag invalid in seed mode") == 0,
+          "library open rejects signed flag in seed mode");
+    mk_fixed_hdr(h, SG2_MODE_RECIPIENT, SG2_FLAG_SIGNED);
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "signed envelope requires the signer public key") == 0,
+          "signed recipient without signer header error");
+    mk_fixed_hdr(h, SG2_MODE_MULTI, SG2_FLAG_SIGNED);
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "signed envelope requires the signer public key") == 0,
+          "signed multi without signer header error");
+
+    /* Fixed-header field errors. */
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[0] = 'X';
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "not a v2 envelope (bad magic; legacy text? use decrypt)") == 0,
+          "bad magic exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[2] = 0x03;
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "unsupported envelope version (legacy v0/v0.1? use decrypt)") == 0,
+          "bad version exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[3] = 0x02;
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "unsupported v2 suite") == 0,
+          "bad suite exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[4] = 0x04;
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "unsupported v2 mode") == 0,
+          "bad mode exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[5] = 0x02;
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "unsupported v2 flags") == 0,
+          "bad flags exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[6] = 0x01;
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "invalid v2 header (chunk size/reserved)") == 0,
+          "bad chunk size exact error");
+    mk_fixed_hdr(h, SG2_MODE_SEED, 0); h[13] = 0x01;
+    check(open_buf(h, 14, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "invalid v2 header (chunk size/reserved)") == 0,
+          "nonzero reserved exact error");
+}
+
 static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
                        const sg2_secret_id *sec_b, const sg2_public_id *pub_b) {
     uint8_t rnd[32 + 64 * 2];
@@ -1204,8 +1357,9 @@ static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
         sg2_options noexp = oopt;
         noexp.expected_signer = NULL;
         noexp.expected_hybrid_signer = NULL;
-        check(open_buf(ct2, ct2len, &noexp, &pt, &ptlen, err, sizeof err) == -1,
-              "multi signed open without expected signer rejected");
+        check(open_buf(ct2, ct2len, &noexp, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "signed envelope requires the signer public key") == 0,
+              "multi signed open without expected signer rejected with message");
         {
             sg2_public_id other = signer_id;
             other.ed_pub[0] ^= 0x01;
@@ -1229,8 +1383,9 @@ static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
     {
         sg2_options uo = oopt;
         uo.recipient_sk = sec_a;
-        check(open_buf(ct, ctlen, &uo, &pt, &ptlen, err, sizeof err) == -1,
-              "multi unsigned envelope refuses expected signer");
+        check(open_buf(ct, ctlen, &uo, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "signature required but envelope is not signed") == 0,
+              "multi unsigned envelope refuses expected signer with message");
     }
 
     /* Maximum recipient count (16): header size, first/middle/last slot
@@ -1325,6 +1480,7 @@ int main(void) {
     test_keyfiles(&sec_a, &pub_a);
     test_seed_mode();
     test_recipient_mode(&sec_a, &pub_a, &sec_b);
+    test_header_errors();
     test_multi(&sec_a, &pub_a, &sec_b, &pub_b);
 
     printf("sigil2 tests: %d passed, %d failed\n", g_pass, g_fail);
