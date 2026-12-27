@@ -555,12 +555,19 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   primitives, legacy CLI/sigil, v2 CLI, GUI argument tests); no C changes this step, release
   binaries unchanged (0.9.0); committed locally, nothing pushed.
 
+## M16.8 follow-up (CLI synopsis consistency + final pre-return check, 2026-12-27 07:58 +06)
+- Fixed `docs/CRYPTO.md` §7 synopsis drift: `open` had `--key-passphrase-file` nested under
+  `--pub` (it is valid with `--key` alone), and `seal` listed `--argon2-*` in a combined form
+  (it applies only to `--seed-file`). Now matches `docs/SPEC.md` §6.1 and `src/main.c`.
+- Read-through of README/SPEC/CRYPTO for `inspect`, stdin/stdout and overwrite guards found no
+  further drift.
+- Pre-return state (2026-12-27 07:58 +06): working tree clean after this docs commit; `atlas-sigil 0.9.0`
+  and `atlas-sigil-gui 0.9.0`; last full `make test` at 07:51 +06 ALL PASS; last `make sanitize`
+  at 07:45 +06 ALL PASS (0 diagnostics); no C changes since then. Nothing pushed.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.7 are complete (v0.9.0) and committed locally. Automation
-expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next steps (pick by
-value/risk, verify and commit locally):
-(1) final pre-return check: clean tree, `./atlas-sigil --version` / GUI version, quick
-`make test` if code changed since last run; (2) re-read README/SPEC/CRYPTO for any wording drift
-around `inspect`, stdin/stdout and overwrite guards; (3) if a genuinely valuable small gap
-appears, fill it; otherwise record final status truthfully without NIGHT_DONE and wait for the
-next self-resume ping.
+M0–M16 plus all follow-ups through M16.8 are complete (v0.9.0) and committed locally. Automation
+expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next steps:
+(1) if a genuinely valuable small gap appears, fill it and verify; (2) before the user returns,
+do a final clean-tree/version check; otherwise record status truthfully without NIGHT_DONE and
+wait for the next self-resume ping.

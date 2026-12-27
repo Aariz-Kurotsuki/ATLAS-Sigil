@@ -542,13 +542,15 @@ atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS
                  --out ENCRYPTED [--key-passphrase-file OLDPASS]
                  [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
 
-atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--pub PUBLIC ...]
-                 [--sign-key PRIVATE [--key-passphrase-file FILE]])
-                 [--in FILE] [--out FILE]
+atlas-sigil seal --seed-file FILE [--in FILE] [--out FILE]
                  [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
-atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER
+atlas-sigil seal --pub PUBLIC [--pub PUBLIC ...]
+                 [--sign-key PRIVATE [--key-passphrase-file FILE]]
+                 [--in FILE] [--out FILE]
+atlas-sigil open (--seed-file FILE | --key PRIVATE
                  [--key-passphrase-file FILE]
-                 [--allow-legacy-signature]]) [--in FILE] [--out FILE]
+                 [--pub SIGNER [--allow-legacy-signature]])
+                 [--in FILE] [--out FILE]
 
 atlas-sigil sign --key PRIVATE [--key-passphrase-file FILE]
                  [--in FILE] [--out FILE]

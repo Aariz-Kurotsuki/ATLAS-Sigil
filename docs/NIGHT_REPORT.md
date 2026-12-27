@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:49 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, and a 300-iteration fuzz soak)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:58 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, and a 300-iteration fuzz soak)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -201,6 +201,12 @@ M11 suite wiring happened in M12).
 Added CLI coverage for a signed multi-recipient envelope created and opened purely through
 stdin/stdout (header/size checked, roundtrip verified) and confirmed a wrong-signer failure
 releases zero bytes to stdout. `make test` remains fully green.
+
+### Post-M16 follow-up 8: CLI synopsis consistency
+
+Corrected the `CRYPTO.md` §7 CLI synopsis for `open` (the key passphrase option belongs with
+`--key`, not only with `--pub`) and split `seal` into its seed form (with `--argon2-*`) and
+recipient form to match `SPEC.md` and the implementation.
 
 ## Repository state at end of shift
 
