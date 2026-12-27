@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 08:58
+Updated: 2026-12-27 09:10
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -671,11 +671,18 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   rerun (no `src/` changes). Committed locally, nothing pushed.
 
 ## Final pre-return state check (2026-12-27 08:58 +06)
-- Working tree clean (HEAD `c63b325`); `atlas-sigil 0.9.0` and `atlas-sigil-gui 0.9.0` release
+- Working tree clean (HEAD `b734ae9`); `atlas-sigil 0.9.0` and `atlas-sigil-gui 0.9.0` release
   binaries present and rebuilt warning-free at 08:51 +06; library tests 330/0; fuzz soak
   3652/0; last `make sanitize` 08:50-08:51 +06 ALL PASS, 0 diagnostics; no `src/` changes since
   static analyzers were clean at 07:45 +06. Bloom-X untouched at `fc8a842`, clean. Nothing
   pushed; no NIGHT_DONE marker written.
+- Clean-build verification (2026-12-27 09:10 +06): `make clean && make test` (clean_test_rc=0) rebuilt and
+  passed all test binaries from scratch (sigil2 330/0, fuzz 432/0, mldsa65 67 incl. 17 ACVP,
+  mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy/v2 CLI; GUI argument tests skipped
+  because the clean removed the GUI binary), then `make` rebuilt release warning-free
+  (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`) and a follow-up `make test` passed including
+  the GUI argument tests. `/tmp/opencode/acvp` official FIPS 204 files present (fips204.pdf/txt,
+  ML-DSA keyGen prompt/expectedResults JSON) as used by the ACVP vector tests.
 
 ## Next exact step
 M0–M16 plus all follow-ups through M16.13 are complete (v0.9.0, library tests 330, fuzz soak
