@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 09:18 +0600 through M11–M16 and all follow-ups incl. multi/inspect/header/keyfile boundary tests, a 500-iteration fuzz soak, and final clean-build verification)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 09:18 +0600 through M11–M16 and all follow-ups incl. multi/inspect/header/keyfile boundary tests, a 500-iteration fuzz soak, and final clean-build verification; consolidated single-file report refreshed 12:49 +0600 with the post-shift Bloom-X compiler re-check and final repository state)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -80,6 +80,9 @@ at exit.
 - Longer differential fuzz: `gen_fuzz.py --seed 20261227 --count 100` → 100 passed, 0 failed.
 - `make sanitize` (ASan+UBSan, LSan on): 108 passed, 0 failed, no sanitizer diagnostics.
 - Release binary rebuilt after sanitizer run.
+- Post-shift re-check (2026-12-27 12:49 +0600): `cd bloomx/tools/bxaot && make test` →
+  `fuzz: 20 passed, 0 failed (seed base 20261227)`; `bxaot tests: 108 passed, 0 failed
+  (differential: yes)`; working tree clean at `fc8a842`.
 - Bugs found and fixed during bring-up (all covered by tests now): RSP/R12 SIB addressing, prologue
   zero-loop patch, `INT64_MIN / -1` and `% -1`, mmap error check, negative string-index reload,
   equality `setcc` inversion, `not` codegen, zero-parameter prologue zeroing saved RBP, `list.push`
@@ -248,10 +251,13 @@ all existing keyfile failure paths. `sigil2` library checks are now 330; `make t
 
 - `atlas-sigil`: M0–M16 are committed locally (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`,
   M13 `14677d3`, M14 `c1d2005`, M15 `a40a027`, M16 `12cc82f`). Post-M16 follow-ups through
-  M16.13 are committed locally with HEAD `3ecb65f` at time of writing (see
-  `docs/NIGHT_CHECKPOINT.md` for each follow-up, commit, and exact state).
-  Final library count is 330 checks; working tree clean; remote not pushed.
-- `Bloom-X`: M9 `fc43257`, M10 `fc8a842`; working tree clean; remote not pushed.
+  M16.13 are committed locally (`3ecb65f` records the final clean-build verification); the
+  visual companion `docs/night-report.html` was added in `b3adc39` on top of that, and this
+  single-file Markdown report is the canonical text record (see `docs/NIGHT_CHECKPOINT.md` for
+  each follow-up, commit, and exact state). Final library count is 330 checks; working tree
+  clean; remote not pushed.
+- `Bloom-X`: M9 `fc43257`, M10 `fc8a842` (bxaot AOT compiler, 108/108 checks re-verified at
+  12:49 +0600); working tree clean; remote not pushed.
 - Final verification (2026-12-27 09:18 +06): clean-build `make clean && make test` from scratch passed all
   test binaries (sigil2 330/0, fuzz 432/0, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP,
   curve 97, primitives, legacy/v2 CLI; GUI argument tests then passed after `make` rebuilt the
