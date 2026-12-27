@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:58 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, and a 300-iteration fuzz soak)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 08:11 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, a 300-iteration fuzz soak, and the library-level 16-recipient boundary test)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -207,6 +207,13 @@ releases zero bytes to stdout. `make test` remains fully green.
 Corrected the `CRYPTO.md` §7 CLI synopsis for `open` (the key passphrase option belongs with
 `--key`, not only with `--pub`) and split `seal` into its seed form (with `--argon2-*`) and
 recipient form to match `SPEC.md` and the implementation.
+
+### Post-M16 follow-up 9: library-level 16-recipient maximum test
+
+Added library coverage for the full 16-recipient envelope: exact header/envelope size and
+LE32 count, opening from the first, a middle and the last slot, non-recipient rejection, and
+exact error strings for header counts 0 and 17 and for a mismatched recipient key. `sigil2`
+library checks are now 290; `make test` and `make sanitize` pass.
 
 ## Repository state at end of shift
 

@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:51
+Updated: 2026-12-27 08:11
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -565,9 +565,28 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   and `atlas-sigil-gui 0.9.0`; last full `make test` at 07:51 +06 ALL PASS; last `make sanitize`
   at 07:45 +06 ALL PASS (0 diagnostics); no C changes since then. Nothing pushed.
 
+## M16.9 follow-up (library-level 16-recipient maximum boundary, 2026-12-27 08:11 +06)
+- Found a library-level gap: `tests/test_sigil2.c` `test_multi()` covered only 1-2 recipient
+  envelopes and count 0/17 rejection, not the 16-recipient maximum or exact error strings
+  (CLI tests/fuzz covered related cases).
+- Added a bounded block in `test_multi()`: 16 recipients (`pub_a` in slots 0-13, `pub_c` at
+  slot 14, `pub_b` at slot 15), random content key + per-slot randomness (32 + 64*16 bytes),
+  signed fields cleared; asserts exact size `SG2_MULTI_HDR_SIZE(16) + 4 + msglen + 16`
+  (18706-byte header), mode/flags and LE32 count 16; opens with sec_a (slot 0), sec_c
+  (slot 14) and sec_b (last slot 15); rejects a fourth identity `sec_d` with exact
+  `"recipient private key does not match this envelope"`; header count 0 and 17 on the
+  2-recipient envelope now assert exact `"invalid multi-recipient count in header"`; wrong
+  recipient on the 2-recipient envelope asserts its exact message.
+- 6 new checks -> **290 passed, 0 failed** (`make tests/test_sigil2 && ./tests/test_sigil2`,
+  ~3.0 s). Updated README and CRYPTO test tables (284 -> 290) and HARDENING §6.
+- Verification (2026-12-27 08:11 +06): `make test` ALL PASS (sigil2 290, fuzz 432, mldsa65 67 incl. 17
+  ACVP, mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy CLI/sigil, v2 CLI, GUI
+  argument tests); `make sanitize` ALL PASS with 0 diagnostics; release rebuilt warning-free
+  (0.9.0); static analyzers not rerun (no `src/` changes). Committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.8 are complete (v0.9.0) and committed locally. Automation
-expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next steps:
-(1) if a genuinely valuable small gap appears, fill it and verify; (2) before the user returns,
-do a final clean-tree/version check; otherwise record status truthfully without NIGHT_DONE and
-wait for the next self-resume ping.
+M0–M16 plus all follow-ups through M16.9 are complete (v0.9.0, library tests 290) and committed
+locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next
+steps: (1) any genuinely valuable small gap/test or docs drift that appears; (2) final
+clean-tree/version check before the user returns; otherwise record status truthfully without
+NIGHT_DONE and wait for the next self-resume ping.

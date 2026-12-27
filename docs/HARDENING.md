@@ -178,5 +178,11 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   truncation. It reports metadata only and is explicitly not an authenticity check. CLI tests
   cover valid seed/recipient/multi headers, stdin, truncated headers at several lengths,
   tampered fixed-header fields, signed+seed, counts 0/17, and non-v2 inputs.
+- **Multi-recipient maximum boundary (post-M16.9 library review):** `tests/test_sigil2.c`
+  `test_multi()` now exercises the full 16-recipient header (`SG2_MULTI_HDR_SIZE(16)` = 18706
+  bytes) at library level: exact envelope size and LE32 count, open from the first slot,
+  a middle slot (slot 14) and the last slot (slot 15), rejection of a non-recipient with the
+  exact error string, and exact `"invalid multi-recipient count in header"` errors for header
+  counts 0 and 17 (also asserted on the 2-recipient envelope).
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

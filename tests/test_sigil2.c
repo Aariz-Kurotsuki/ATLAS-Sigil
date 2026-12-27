@@ -1026,8 +1026,9 @@ static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
           ptlen == msglen && memcmp(pt, msg, ptlen) == 0, "multi open recipient B");
     free(pt); pt = NULL;
     oopt.recipient_sk = &sec_c;
-    check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
-          "multi wrong recipient rejected");
+    check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1 &&
+          strcmp(err, "recipient private key does not match this envelope") == 0,
+          "multi wrong recipient rejected with message");
     oopt.recipient_sk = NULL;
     check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
           "multi open without key rejected");
@@ -1099,12 +1100,14 @@ static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
     else {
         memcpy(bad, ct, ctlen);
         bad[14] = 0; bad[15] = 0; bad[16] = 0; bad[17] = 0; /* count 0 */
-        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
-              "multi count 0 rejected");
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "invalid multi-recipient count in header") == 0,
+              "multi count 0 rejected with header count error");
         memcpy(bad, ct, ctlen);
         bad[14] = 17; bad[15] = 0; bad[16] = 0; bad[17] = 0; /* count 17 > max */
-        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
-              "multi count over max rejected");
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "invalid multi-recipient count in header") == 0,
+              "multi count over max rejected with header count error");
         memcpy(bad, ct, ctlen);
         bad[SG2_MULTI_PREFIX_SIZE + SG2_MULTI_EPK_OFF] ^= 0x01;
         check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
@@ -1228,6 +1231,83 @@ static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
         uo.recipient_sk = sec_a;
         check(open_buf(ct, ctlen, &uo, &pt, &ptlen, err, sizeof err) == -1,
               "multi unsigned envelope refuses expected signer");
+    }
+
+    /* Maximum recipient count (16): header size, first/middle/last slot
+       open, non-recipient rejection with exact error, count errors. */
+    {
+        sg2_public_id *many = calloc(SG2_MULTI_MAX_RECIPIENTS, sizeof *many);
+        uint8_t *rnd16 = calloc(32u + 64u * SG2_MULTI_MAX_RECIPIENTS, 1);
+        uint8_t *ct16 = NULL, *pt16 = NULL;
+        size_t ct16len = 0, pt16len = 0, j;
+        sg2_secret_id sec_d;
+        sg2_public_id pub_d;
+        sg2_options mopt = opt;
+        sg2_options mopen;
+        memset(&sec_d, 0, sizeof sec_d);
+        memset(&pub_d, 0, sizeof pub_d);
+        if (!many || !rnd16) {
+            check(0, "multi 16 allocation");
+        } else {
+            for (j = 0; j < sizeof idrnd; j++) idrnd[j] = (uint8_t)(0x40 + j * 5);
+            if (sg2_id_generate(&sec_d, &pub_d, idrnd) != 0) {
+                check(0, "multi 16 fourth identity keygen");
+            } else {
+                for (j = 0; j < SG2_MULTI_MAX_RECIPIENTS; j++) {
+                    if (j == 14) many[j] = pub_c;
+                    else if (j == 15) many[j] = *pub_b;
+                    else many[j] = *pub_a;
+                }
+                for (j = 0; j < 32u + 64u * SG2_MULTI_MAX_RECIPIENTS; j++)
+                    rnd16[j] = (uint8_t)(0x23 + j * 11);
+                mopt.recipients = many;
+                mopt.recipient_count = SG2_MULTI_MAX_RECIPIENTS;
+                mopt.sign_seed = NULL;
+                mopt.sign_mldsa_seed = NULL;
+                mopt.sign_mldsa_rnd = 0;
+                mopen = mopt;
+                mopen.recipients = NULL;
+                mopen.recipient_count = 0;
+                check(seal_buf((const uint8_t *)msg, msglen, &mopt, rnd16,
+                               32u + 64u * SG2_MULTI_MAX_RECIPIENTS,
+                               &ct16, &ct16len, err, sizeof err) == 0 &&
+                      ct16len == SG2_MULTI_HDR_SIZE(SG2_MULTI_MAX_RECIPIENTS) +
+                                     4u + msglen + SG2_TAG_SIZE,
+                      "multi 16 recipients seal size");
+                check(ct16 && ct16[4] == SG2_MODE_MULTI && ct16[5] == 0 &&
+                      ct16[14] == 16 && ct16[15] == 0 && ct16[16] == 0 &&
+                      ct16[17] == 0,
+                      "multi 16 recipients header count");
+                mopen.recipient_sk = sec_a;
+                check(open_buf(ct16, ct16len, &mopen, &pt16, &pt16len,
+                               err, sizeof err) == 0 &&
+                      pt16len == msglen && memcmp(pt16, msg, pt16len) == 0,
+                      "multi 16 open first slot");
+                free(pt16); pt16 = NULL;
+                mopen.recipient_sk = &sec_c;
+                check(open_buf(ct16, ct16len, &mopen, &pt16, &pt16len,
+                               err, sizeof err) == 0 &&
+                      pt16len == msglen && memcmp(pt16, msg, pt16len) == 0,
+                      "multi 16 open middle slot");
+                free(pt16); pt16 = NULL;
+                mopen.recipient_sk = sec_b;
+                check(open_buf(ct16, ct16len, &mopen, &pt16, &pt16len,
+                               err, sizeof err) == 0 &&
+                      pt16len == msglen && memcmp(pt16, msg, pt16len) == 0,
+                      "multi 16 open last slot");
+                free(pt16); pt16 = NULL;
+                mopen.recipient_sk = &sec_d;
+                check(open_buf(ct16, ct16len, &mopen, &pt16, &pt16len,
+                               err, sizeof err) == -1 && pt16 == NULL &&
+                      strcmp(err,
+                             "recipient private key does not match this envelope") == 0,
+                      "multi 16 non-recipient rejected with message");
+            }
+        }
+        free(ct16);
+        free(pt16);
+        free(many);
+        free(rnd16);
     }
 
     free(ct); ct = NULL;

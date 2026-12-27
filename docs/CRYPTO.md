@@ -37,7 +37,7 @@ not been independently reviewed.
 | X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (97) |
 | ML-KEM-768 | FIPS 203 | `src/mlkem.c` | `tests/test_mlkem.c` (17, incl. 7 ACVP) |
 | ML-DSA-65 | FIPS 204 | `src/mldsa.c` | `tests/test_mldsa.c` (67, incl. 17 ACVP) |
-| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (284) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
+| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (290) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
 
 Only C99, libc and POSIX are linked into the engine. No OpenSSL or other
 crypto library is used by `atlas-sigil`. Python/OpenSSL were used only as
