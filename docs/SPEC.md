@@ -4,9 +4,13 @@
 the additive v2 "Constellation" envelope (format `0x02`). Version 0.9.0 ships
 from-scratch primitives, the v2 CLI commands with hybrid Ed25519 + ML-DSA-65
 signatures and multi-recipient envelopes, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
-`0x00` envelopes remain decryptable. Experimental and unreviewed — not for
-real secrets. The complete v2 cryptographic specification, vector provenance
-and CLI details live in [CRYPTO.md](CRYPTO.md).
+`0x00` envelopes remain decryptable. **The legacy format is cryptographically
+broken** (32 bytes of known plaintext recover its key) and is kept only for
+compatibility with existing files and the legacy GUI flow. Two outside source
+reviews (ChatGPT and Claude, 2026-12-27, trimmed source archive) were triaged
+and their confirmed findings fixed; this is not an audit and v2 is still not
+for real secrets. The complete v2 cryptographic specification, vector
+provenance and CLI details live in [CRYPTO.md](CRYPTO.md).
 
 ## 1. Roles
 
@@ -333,8 +337,8 @@ other invalid character or pair.
   Ed25519-only trailer as well but still verifies hybrid trailers normally.
   ASP1 identities accept only legacy trailers.
 - **Sign** always produces a detached hybrid Ed25519 + ML-DSA-65 signature
-  (5363 bytes) over `SHA-512("ATLAS-SIGIL-V2-SIGN" || file)` using fresh OS
-  randomness; legacy ASK1 keys are refused. **Verify** refuses a 102-byte
+  (5363 bytes) over `SHA-512("ATLAS-SIGIL-V2-SIGN-DETACHED" || file)` using
+  fresh OS randomness; legacy ASK1 keys are refused. **Verify** refuses a 102-byte
   legacy signature for an ASP2 identity unless allow-legacy is ticked, and
   rejects hybrid signatures for ASP1 identities.
 - **Inspect** parses the v2 header only (format `0x02`), validates magic,
@@ -354,11 +358,14 @@ other invalid character or pair.
 
 - The KDF is fast; seeds shorter than 32 characters have less entropy, with 8
   characters providing only about 51 bits. Random generates 32 characters.
-- v0.1 changes key derivation only. The keystream construction is unchanged
-  from v0; the known-plaintext limitation identified in v0 is not claimed to be
-  fixed by v0.1.
-- Not audited, not constant-time everywhere, no fuzzing or side-channel review
-  yet. Treat v0.1 as a teaching prototype.
+- **The v0/v0.1 format is cryptographically broken, not merely weak.** The
+  keystream construction is unchanged between v0 and v0.1; 32 bytes of known
+  plaintext recover the key material and allow decryption and forgery. The CLI
+  `encrypt`/`decrypt` commands print a warning and are kept only for
+  compatibility with existing files and the legacy GUI flow.
+- Not audited, not constant-time everywhere. The outside reviews (2026-12-27)
+  were source reviews, not an audit or a formal side-channel proof. Treat v0.1
+  as a broken legacy format and v2 as an unaudited experiment.
 
 ## 6. v2 "Constellation" envelope (format 0x02)
 
@@ -416,9 +423,15 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)`) by default;
   legacy 102-byte Ed25519-only trailers
   (`"ASG2" || version(1) || alg(1) || ed_pub(32) || sig(64)`) remain readable.
-  Both sign `SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes before trailer)`;
-  ML-DSA-65 uses context `ATLAS-SIGIL-V2-ENVELOPE` with 32 bytes of `rnd`
-  (CLI: fresh OS randomness / hedged; library default: all-zero deterministic).
+  Both sign `SHA-512("ATLAS-SIGIL-V2-SIGN-ENVELOPE" || envelope bytes before
+  trailer)`; ML-DSA-65 uses context `ATLAS-SIGIL-V2-ENVELOPE` with 32 bytes
+  of `rnd` (CLI: fresh OS randomness / hedged; library default: all-zero
+  deterministic). Detached signatures use the distinct domain
+  `ATLAS-SIGIL-V2-SIGN-DETACHED` (CRYPTO.md §5.7), so an Ed25519 signature
+  from one context cannot be replayed in the other. **Breaking change
+  (2026-12-27):** trailers and signatures created by earlier v2 builds used
+  the single prefix `ATLAS-SIGIL-V2-SIGN` and no longer verify; regenerate
+  them.
   Opening a signed envelope requires the expected signer: a full v2
   public identity for hybrid trailers (both embedded keys must match and both
   signatures must verify). A legacy Ed25519-only trailer is accepted only with
@@ -463,7 +476,7 @@ sections 1–5. Full byte-level details and test-vector provenance are in
 ### 6.1 v2 CLI
 
 ```sh
-atlas-sigil keygen --out PRIVATE --pub PUBLIC [--passphrase-file FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]]
+atlas-sigil keygen --out PRIVATE --pub PUBLIC [--force] [--passphrase-file FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]]
 atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS --out ENCRYPTED [--key-passphrase-file OLDPASS] [--argon2-mem KiB --argon2-time N --argon2-lanes N]
 atlas-sigil seal --seed-file PASSFILE --in FILE --out FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]
 atlas-sigil seal --pub PUBLIC [--pub PUBLIC ...] [--sign-key PRIVATE [--key-passphrase-file FILE]] --in FILE --out FILE
@@ -479,7 +492,12 @@ atlas-sigil bench
 `--in` and `--out` default to stdin/stdout. `open` stages plaintext in a
 temporary file (or an unlinked temporary for stdout) and releases it only
 after every chunk and the optional signature verify; an existing output file
-is preserved on failure. Outputs are atomic, and no command writes its output
+is preserved on failure (the library `sg2_open_fd` always stages plaintext and
+never writes `out_fd` until verification succeeds). The CLI unlinks tracked
+staging temporaries if `SIGINT`, `SIGTERM` or `SIGHUP` arrives mid-command.
+`keygen` refuses to overwrite an existing private or public key file unless
+`--force` is passed. Legacy `encrypt`/`decrypt` print a stderr warning that
+the legacy format is cryptographically broken. Outputs are atomic, and no command writes its output
 over a key, seed/passphrase file, recipient public key, or (for `sign`) its
 input, including equivalent path aliases (same inode/symlink); `seal`/`open`
 and legacy `encrypt`/`decrypt` may still write in place over `--in`, and
@@ -506,10 +524,14 @@ SHA-512 and BLAKE2b-512 digests. `bench` prints measured primitive timings.
 
 ### 6.2 v2 limits
 
-Experimental and unreviewed. The format is our own composition with no external
-vectors; tests cover deterministic construction, round-trips across chunk
-boundaries, wrong keys, tampering, truncation and malformed headers. Legacy
-v0/v0.1 remains weak and is kept only for compatibility. Downgrade
+Experimental and not audited. The format is our own composition with no
+external vectors; tests cover deterministic construction, round-trips across
+chunk boundaries, wrong keys, tampering, truncation and malformed headers. Two
+outside source reviews (ChatGPT and Claude, 2026-12-27) found and confirmed
+issues that were fixed, including shared content-key / non-key-committing AEAD
+notes that remain documented limits (CRYPTO.md §8). **The legacy v0/v0.1
+format is cryptographically broken and is kept only for compatibility.**
+Downgrade
 protection refuses legacy Ed25519-only signatures for v2 public identities
 unless explicitly opted in. Encrypted `ASKE` private keys protect keys at rest
 only (unlocked keys and passphrases exist in process memory while a command

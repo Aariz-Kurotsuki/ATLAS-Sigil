@@ -749,3 +749,55 @@ otherwise keep status current without pushing.
   to ChatGPT and Claude with the source archive; results pending at checkpoint time.
 - Docs: SPEC, CRYPTO, ROADMAP and HARDENING updated for `allow_legacy_signature`, fail-closed
   output and verification numbers. Bloom-X untouched (still at fc8a842).
+
+## Outside review round: ChatGPT + Claude (2026-12-27 late evening +06)
+- Scope: two independent outside source reviews of a trimmed source archive (251,041 bytes,
+  omitting the large ML-DSA ACVP vector file to fit the upload limit). Both returned findings;
+  all accepted and fixed in the working tree on top of local commit `24f3119`.
+- ChatGPT findings fixed:
+  - P2 `sg2_open_fd` rollback `ftruncate` destroyed a pre-existing output suffix; replaced with
+    always-stage plaintext in an unlinked `tmpfile()`, copied to `out_fd` only after complete
+    envelope + signature verification. New `tests/test_sigil2.c` regression preserves
+    `PREFIXTAIL` and the output offset on failure (sigil2 now 340 checks).
+  - P2 ML-KEM implicit-rejection intermediates/flag now volatile-wiped; P3 null-pointer
+    arithmetic on `dk` moved after validation; P3 Argon2id 32-bit `m_prime * 1024` overflow
+    preprocessor-guarded to avoid 64-bit `-Wtype-limits` warnings.
+- Claude findings:
+  - F1 Critical legacy format: 32 known plaintext bytes recover the key and allow forgery.
+    Compatibility requirement keeps legacy encrypt/decrypt, but CLI now prints a prominent
+    warning, docs and GUI call the format cryptographically broken; not a cipher fix.
+  - F2 Medium Ed25519 cross-context replay: split digest domains into
+    `ATLAS-SIGIL-V2-SIGN-ENVELOPE` and `ATLAS-SIGIL-V2-SIGN-DETACHED` (deliberate breaking
+    change for pre-fix v2 signatures/envelopes; documented in README, SPEC, CRYPTO).
+  - F3 Medium ML-KEM secret-dependent branches/divisions: branchless `addq`/`subq`/`mulq`/
+    `byte_encode`/`compress_d` with 64-bit Barrett reciprocal; ML-KEM ACVP 17/0 (7 ACVP).
+  - F4 Low Ed25519 secret-carry loop: always 4 iterations; curve 100/0.
+  - F5 Low SHA-2/Keccak wiping: volatile wipes in HMAC/HKDF/final and one-shot contexts.
+  - F7 Low SIGTERM during CLI open: tracked named staging temps unlinked by
+    SIGINT/SIGTERM/SIGHUP handler; FIFO regression test asserts no temp/output remains.
+  - F8 already fixed by ChatGPT always-stage change.
+  - F9 Low keygen overwrite: refuses existing `--out`/`--pub` unless `--force`; regression
+    tests cover refusal (unchanged files, no partial key) and `--force`.
+  - Accepted/document only: F6 hostile header Argon2 cost (bounded 256 MiB / t=64, ~45 s
+    measured), XChaCha20-Poly1305 not key-committing, ML-KEM decapsulation skips FIPS 203
+    private-key hash check, ML-DSA secret-dependent `%`/branches not reproduced as timing,
+    multi-recipient shared content key, re-signing without decryption under legacy acceptance.
+- Tests added: `tests/test_v2_cli.sh` (cross-context Ed25519 replay in both directions,
+  keygen overwrite refusal/--force, SIGTERM-during-open temp cleanup); `tests/test_sigil2.c`
+  (existing-output preservation on trailing-data failure).
+- Doc/GUI follow-ups: updated README, SPEC, CRYPTO, HARDENING and checkpoint docs; GUI legacy
+  page/warning now says the legacy format is cryptographically broken; GUI Sign hint and
+  hash domain updated to `ATLAS-SIGIL-V2-SIGN-DETACHED` (previously stale `SG2_SIG_DOMAIN`
+  broke the GUI build after the domain split).
+- Verification during round: `make test` passed (sigil2 340/0, fuzz 432/0, curve 100/0,
+  argon2 26/0, mlkem 17/0 incl. 7 ACVP, mldsa 67/0 incl. 17 ACVP, sha2 43/0, keccak 24/0,
+  chacha 35/0, blake2b 21/0, legacy/v2 CLI, GUI argument tests); final `make sanitize`
+  (ASan+UBSan) passed rc=0 with 0 diagnostics after all source and test edits (GUI skipped under
+  sanitizers); `make atlas-sigil atlas-sigil-gui` rebuilt warning-free (0.9.0). Final
+  post-sanitize release verification (2026-12-27 21:26 +0600): build warning-free; `make test` ALL PASS
+  including GUI argument tests (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`); `git diff --check`
+  clean.
+- Reviewer coverage gaps: Claude did not build/run the GUI and skipped passphrase-mode/pipe
+  fuzzing; ChatGPT could not run the omitted ML-DSA ACVP vectors (local full tree passes).
+  Neither review is an audit; status remains "not audited".
+- Bloom-X untouched (`fc43257` local, `bloomx/stdlib/sigil.bx`, not pushed).

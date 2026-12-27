@@ -41,6 +41,25 @@ flip_byte() {
     fail "keygen bob"
 "$BIN" keygen --out "$TMP/signer.key" --pub "$TMP/signer.pub" >/dev/null ||
     fail "keygen signer"
+# keygen must refuse to overwrite existing key files unless --force is given.
+cp "$TMP/alice.key" "$TMP/alice.key.before"
+cp "$TMP/alice.pub" "$TMP/alice.pub.before"
+if "$BIN" keygen --out "$TMP/alice.key" --pub "$TMP/alice.pub" >/dev/null 2>&1; then
+    fail "keygen overwrote existing key files without --force"
+fi
+cmp -s "$TMP/alice.key" "$TMP/alice.key.before" || fail "refused keygen modified existing private key"
+cmp -s "$TMP/alice.pub" "$TMP/alice.pub.before" || fail "refused keygen modified existing public key"
+printf 'keep me' > "$TMP/existing.pub"
+if "$BIN" keygen --out "$TMP/newpair.key" --pub "$TMP/existing.pub" >/dev/null 2>&1; then
+    fail "keygen overwrote existing --pub without --force"
+fi
+[ "$(cat "$TMP/existing.pub")" = "keep me" ] || fail "refused keygen modified existing pub"
+[ ! -e "$TMP/newpair.key" ] || fail "refused keygen left partial key file"
+"$BIN" keygen --out "$TMP/force.key" --pub "$TMP/force.pub" >/dev/null ||
+    fail "keygen force setup"
+"$BIN" keygen --out "$TMP/force.key" --pub "$TMP/force.pub" --force >/dev/null ||
+    fail "keygen --force refused to replace existing keys"
+[ "$(hdr5 "$TMP/force.key")" = "41534b3202" ] || fail "keygen --force private key invalid"
 [ "$(fsize "$TMP/alice.key")" = 2501 ] || fail "private key size"
 [ "$(fsize "$TMP/alice.pub")" = 3205 ] || fail "public key size"
 [ "$(hdr5 "$TMP/alice.key")" = "41534b3202" ] || fail "private key magic/version: $(hdr5 "$TMP/alice.key")"
@@ -705,6 +724,43 @@ out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg2.sig" --in "$TMP/ms
     fail "second hedged detached verify"
 [ "$out" = "signature valid" ] || fail "second hedged verify output: $out"
 
+# ---- cross-context Ed25519 domain separation (red-team F2) ----
+# Alice signs envelope bytes as a detached file; the Ed25519 half must not be
+# reusable as a legacy v1 envelope trailer over the same bytes, even with
+# --allow-legacy-signature.  Conversely, a hybrid envelope signature must not
+# be reusable as a detached v1 signature over the envelope body.
+"$BIN" seal --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/ctx-env.ct" >/dev/null ||
+    fail "ctx envelope seal"
+"$BIN" sign --key "$TMP/signer.key" --in "$TMP/ctx-env.ct" --out "$TMP/ctx-det.sig" ||
+    fail "ctx detached sign"
+{
+    printf 'ASG2\001\001'
+    dd if="$TMP/ctx-det.sig" bs=1 skip=6 count=32 2>/dev/null
+    dd if="$TMP/ctx-det.sig" bs=1 skip=1990 count=64 2>/dev/null
+} > "$TMP/ctx-trailer.bin"
+[ "$(fsize "$TMP/ctx-trailer.bin")" = 102 ] || fail "ctx forged trailer size"
+cat "$TMP/ctx-env.ct" "$TMP/ctx-trailer.bin" > "$TMP/ctx-forged.ct"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" --allow-legacy-signature \
+        --in "$TMP/ctx-forged.ct" --out "$TMP/ctx-forged.pt" 2>/dev/null; then
+    fail "detached Ed25519 signature replayed as legacy envelope trailer"
+fi
+[ ! -e "$TMP/ctx-forged.pt" ] || fail "forged context envelope left output"
+"$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/signer.key" --in "$TMP/msg" \
+    --out "$TMP/ctx-signed.ct" >/dev/null || fail "ctx signed seal"
+ctx_esize="$(fsize "$TMP/ctx-signed.ct")"
+ctx_body=$((ctx_esize - 5363))
+head -c "$ctx_body" "$TMP/ctx-signed.ct" > "$TMP/ctx-body.bin"
+{
+    printf 'ASS1\001\001'
+    dd if="$TMP/ctx-signed.ct" bs=1 skip=$((ctx_body + 6)) count=32 2>/dev/null
+    dd if="$TMP/ctx-signed.ct" bs=1 skip=$((ctx_body + 1990)) count=64 2>/dev/null
+} > "$TMP/ctx-replay.sig"
+[ "$(fsize "$TMP/ctx-replay.sig")" = 102 ] || fail "ctx replay signature size"
+if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/ctx-replay.sig" --in "$TMP/ctx-body.bin" \
+        --allow-legacy-signature >/dev/null 2>&1; then
+    fail "envelope Ed25519 signature replayed as detached signature"
+fi
+
 # ---- legacy v1 identity compatibility ----
 # A v1 bundle is the v2 prefix (same key material) with ASK1/ASP1 magic and
 # version byte 1.  The new binary must read v1 keys and legacy Ed25519-only
@@ -1073,6 +1129,32 @@ expect_usage hash --bogus
 expect_usage inspect --bogus
 expect_usage inspect --in
 expect_usage bench extra
+
+# ---- interrupted open must not leave plaintext temp files (red-team F7) ----
+FIFO="$TMP/hold.fifo"
+mkfifo "$FIFO"
+"$BIN" open --key "$TMP/alice.key" --in "$FIFO" --out "$TMP/interrupted.pt" \
+    >/dev/null 2>&1 &
+opid=$!
+exec 3>"$FIFO"
+i=0
+while [ "$i" -lt 200 ]; do
+    if ls "$TMP"/interrupted.pt.tmp.* >/dev/null 2>&1; then break; fi
+    sleep 0.05 2>/dev/null || sleep 1
+    i=$((i + 1))
+done
+if ! ls "$TMP"/interrupted.pt.tmp.* >/dev/null 2>&1; then
+    kill -TERM "$opid" 2>/dev/null || true
+    exec 3>&-
+    fail "interrupted-open test: output temp did not appear"
+fi
+kill -TERM "$opid" 2>/dev/null || true
+wait "$opid" 2>/dev/null || true
+exec 3>&-
+if ls "$TMP"/interrupted.pt.tmp.* >/dev/null 2>&1; then
+    fail "SIGTERM during open left a temporary plaintext file"
+fi
+[ ! -e "$TMP/interrupted.pt" ] || fail "interrupted open published output"
 
 # ---- legacy CLI still works ----
 LEGACY_SEED="$TMP/legacy.seed"

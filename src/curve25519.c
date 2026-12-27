@@ -404,7 +404,9 @@ static void sc_muladd(uint8_t out[32], const uint8_t a[32], const uint8_t b[32],
         p[i] = (uint64_t)t;
         carry = t >> 64;
     }
-    for (i = 4; i < 8 && carry; i++) {
+    /* Always run all four iterations: the loop must not depend on the
+     * secret carry value. */
+    for (i = 4; i < 8; i++) {
         t = (u128)p[i] + carry;
         p[i] = (uint64_t)t;
         carry = t >> 64;

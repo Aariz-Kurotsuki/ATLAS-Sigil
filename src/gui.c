@@ -2152,7 +2152,7 @@ static GtkWidget *build_tab(gboolean enc,
 static GtkWidget *build_legacy_page(SigilUi *ui) {
     GtkWidget *scroll = sgui_page_new(
         "01 · LEGACY", "Encrypt & Decrypt",
-        "The original v0.1 text envelope: pair-encoded ciphertext protected by an 8-32 character seed. Kept intact for old messages; v2 lives on the other pages.");
+        "The original v0.1 text envelope: pair-encoded ciphertext from an 8-32 character seed. WARNING: this legacy format is cryptographically broken (32 known plaintext bytes recover its key); use it only for existing legacy messages. Real data belongs on the v2 pages.");
     GtkWidget *body = sgui_page_body(scroll);
 
     GtkWidget *seed_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -2410,7 +2410,7 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_box_pack_start(GTK_BOX(main_box), ui->status, FALSE, FALSE, 0);
 
     GtkWidget *warn = gtk_label_new(
-        "Prototype only: standards implemented from scratch, unaudited. Legacy cipher is custom; v2 keys and passphrases never leave this process.");
+        "Prototype only: standards implemented from scratch, unaudited. The legacy cipher is cryptographically broken; v2 keys and passphrases never leave this process.");
     gtk_label_set_xalign(GTK_LABEL(warn), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(warn), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(warn), "warn");

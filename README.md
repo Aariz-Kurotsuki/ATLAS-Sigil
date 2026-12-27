@@ -14,11 +14,15 @@ It ships as two front ends over the same C99 engine:
   the legacy v0.1 Encrypt/Decrypt flow plus v2 Keygen/Inspect, Seal, Open,
   Sign and Verify pages with a live cyber backdrop.
 
-> **Stage: v0.9 experimental (unreviewed, not audited).** The v2 envelope is
-> implemented end-to-end from standard primitives written from scratch and
-> checked against published vectors, but the composition itself has no external
-> review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
-> for compatibility only. **Do not use this build to protect real secrets.**
+> **Stage: v0.9 experimental (not audited).** The v2 envelope is implemented
+> end-to-end from standard primitives written from scratch and checked against
+> published vectors. Two independent AI source reviews (ChatGPT and Claude) ran
+> on 2026-12-27 over a trimmed source archive; their confirmed findings were
+> fixed (see docs/NIGHT_CHECKPOINT.md), but this is not a security audit. The
+> legacy v0/v0.1 format is **cryptographically broken** — 32 bytes of known
+> plaintext recover its key and allow decryption and forgery — and remains only
+> for compatibility with existing files. **Do not use this build to protect
+> real secrets.**
 
 ## Why
 
@@ -40,11 +44,11 @@ Implemented from scratch in `src/`, with tests in `tests/`:
 | Keccak, SHA-3, SHAKE | `keccak.c` | 24 |
 | ChaCha20, HChaCha20, Poly1305, (X)ChaCha20-Poly1305 | `chacha.c` | 35 |
 | BLAKE2b | `blake2b.c` | 21 |
-| Argon2d/i/id | `argon2.c` | 22 |
-| X25519, Ed25519 | `curve25519.c` | 97 |
+| Argon2d/i/id | `argon2.c` | 26 |
+| X25519, Ed25519 | `curve25519.c` | 100 |
 | ML-KEM-768 (FIPS 203) | `mlkem.c` | 17 incl. 7 official ACVP vectors |
 | ML-DSA-65 (FIPS 204) | `mldsa.c` | 67 incl. 17 official ACVP vectors |
-| v2 "Constellation" envelope | `sigil2.c` | 330 library + fuzz + CLI script |
+| v2 "Constellation" envelope | `sigil2.c` | 340 library + fuzz + CLI script |
 
 The **v2 envelope (format `0x02`)** provides:
 
@@ -67,10 +71,17 @@ The **v2 envelope (format `0x02`)** provides:
   trailers require the full v2 public identity and both signatures must verify.
   A v2 public identity refuses legacy Ed25519-only trailers/signatures by
   default (downgrade protection); pass `--allow-legacy-signature` to accept
-  them explicitly.
+  them explicitly. Envelope and detached signatures use separate digest
+  domains (`ATLAS-SIGIL-V2-SIGN-ENVELOPE` vs
+  `ATLAS-SIGIL-V2-SIGN-DETACHED`), so an Ed25519 signature from one context
+  cannot be replayed in the other; signatures made by builds before this fix
+  do not verify and must be regenerated.
 - **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
-  ML-KEM-768 + ML-DSA-65; `ASK2`/`ASP2`), hybrid `sign`/`verify` (legacy
-  `ASS1` Ed25519 signatures still verify), `hash`, `bench`.
+  ML-KEM-768 + ML-DSA-65; `ASK2`/`ASP2`; refuses to overwrite existing key
+  files unless `--force` is passed), hybrid `sign`/`verify` (legacy
+  `ASS1` Ed25519 signatures still verify), `hash`, `bench`. Interrupted
+  commands unlink staged temporary files on `SIGINT`/`SIGTERM`/`SIGHUP`;
+  plaintext is published only after the whole envelope verifies.
 - **Header inspection:** `inspect` prints envelope mode, signed flag,
   recipient count and header size without decrypting. It validates the v2
   fixed header, mode, flags, chunk size, reserved bytes, multi-recipient
@@ -195,6 +206,13 @@ printf 'hello' | atlas-sigil encrypt --seed-file seed.txt > message.sigil
 atlas-sigil decrypt --seed-file seed.txt < message.sigil
 ```
 
+> **WARNING: the legacy v0/v0.1 format is cryptographically broken.**
+> Its keystream construction lets 32 bytes of known plaintext recover the key
+> material, after which the attacker can decrypt other messages and forge
+> modified ciphertext. `encrypt` and `decrypt` print this warning on stderr.
+> The commands remain only so existing legacy messages can still be read and
+> the legacy GUI flow keeps working; use `seal`/`open` for anything real.
+
 The seed file holds 8–32 characters from the 84-character seed alphabet (one
 trailing newline ignored); the seed is never accepted in argv. New messages use
 envelope format `0x01` and the v0.1 seed-driven key recipe; decryption also
@@ -279,9 +297,9 @@ launcher with the absolute installed binary path.
 - [docs/NIGHT_CHECKPOINT.md](docs/NIGHT_CHECKPOINT.md) — live progress notes.
 
 **Honest status:** experimental, not audited, no formal side-channel review.
-The v0.1 legacy format is deliberately weak by modern standards. Passing the
-included vectors and negative tests is necessary but not sufficient for
-security; do not protect real secrets with this release.
+The v0.1 legacy format is cryptographically broken (32 known plaintext bytes
+recover its key). Passing the included vectors and negative tests is necessary
+but not sufficient for security; do not protect real secrets with this release.
 
 ## Integration (ATLAS constellation)
 

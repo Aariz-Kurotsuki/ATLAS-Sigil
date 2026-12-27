@@ -1,6 +1,7 @@
 /* argon2.c — Argon2d / Argon2i / Argon2id v1.3 (RFC 9106). */
 #include "argon2.h"
 #include "blake2b.h"
+#include <stdint.h>
 #include <string.h>
 
 typedef struct { uint64_t v[128]; } a2_block;
@@ -198,6 +199,10 @@ int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
     m_prime = (m_cost / (4u * parallelism)) * (4u * parallelism);
     if (m_prime < 8u * parallelism) return -1;
     if (!mem) return -2;
+#if SIZE_MAX < (UINT64_C(0xffffffff) * 1024u)
+    /* On 32-bit size_t, m_prime * 1024 can wrap before the size comparison. */
+    if ((size_t)m_prime > SIZE_MAX / 1024u) return -2;
+#endif
     if (work_mem_bytes < (size_t)m_prime * 1024u) return -2;
 
     /* H0 = Blake2b-512(LE32(p)||LE32(T)||LE32(m)||LE32(t)||LE32(v)||LE32(y)||

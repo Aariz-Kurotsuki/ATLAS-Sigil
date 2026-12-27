@@ -23,14 +23,16 @@
  *   hybrid Ed25519 + ML-DSA-65 (5363 bytes, written by default):
  *     "ASG2" || version(2) || alg(2) || ed_pub(32) || mldsa_pk(1952) ||
  *     ed_sig(64) || mldsa_sig(3309)
- * Both sign the same digest SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes
+ * Both sign the same digest SHA-512(SG2_SIG_DOMAIN_ENVELOPE || envelope bytes
  * before trailer): Ed25519 directly, ML-DSA-65 with the domain-separation
- * context SG2_SIG_CTX_ENVELOPE.  Opening a signed envelope requires the
+ * context SG2_SIG_CTX_ENVELOPE.  Detached signatures use the distinct
+ * SG2_SIG_DOMAIN_DETACHED prefix, so an Ed25519 signature from one context
+ * cannot be replayed in the other.  Opening a signed envelope requires the
  * expected signer (the embedded keys are self-asserted): a 32-byte Ed25519 key
  * accepts legacy trailers, a full public identity is required for hybrid
- * trailers.  Output is fail-closed: on failure a seekable regular output is
- * truncated back to its starting offset and non-seekable outputs receive
- * plaintext only after the whole envelope and signature verify.
+ * trailers.  Output is fail-closed for every fd kind: plaintext is staged in
+ * an unlinked temporary file and copied to out_fd only after the whole
+ * envelope and signature verify; on failure out_fd is never written.
  *
  * This header does not touch the legacy v0/v0.1 format (engine.h). */
 #ifndef SG_SIGIL2_H
@@ -101,10 +103,13 @@
 #define SG2_SIG_OFF_ED_SIG (SG2_SIG_OFF_PQ_PUB + SG_MLDSA65_PK_BYTES) /* 1990 */
 #define SG2_SIG_OFF_PQ_SIG (SG2_SIG_OFF_ED_SIG + 64u) /* 2054 */
 
-/* Signature domain prefix: both algorithms sign
- * digest = SHA-512(SG2_SIG_DOMAIN || data); Ed25519 signs the digest directly
- * and ML-DSA-65 signs it with a usage-specific context. */
-#define SG2_SIG_DOMAIN "ATLAS-SIGIL-V2-SIGN"
+/* Usage-separated signature digests: both algorithms sign
+ * digest = SHA-512(domain || data), where the domain differs between envelope
+ * trailers and detached signature files so an Ed25519 signature made for one
+ * context cannot be replayed in the other.  ML-DSA-65 additionally binds its
+ * usage-specific context. */
+#define SG2_SIG_DOMAIN_ENVELOPE "ATLAS-SIGIL-V2-SIGN-ENVELOPE"
+#define SG2_SIG_DOMAIN_DETACHED "ATLAS-SIGIL-V2-SIGN-DETACHED"
 #define SG2_SIG_CTX_DETACHED "ATLAS-SIGIL-V2-DETACHED"
 #define SG2_SIG_CTX_ENVELOPE "ATLAS-SIGIL-V2-ENVELOPE"
 
@@ -112,7 +117,7 @@
  *   legacy: "ASS1" || version(1) || alg(1 = Ed25519) || ed_pub(32) || ed_sig(64)
  *   hybrid: "ASS1" || version(2) || alg(2 = Ed25519 + ML-DSA-65) ||
  *           ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)
- * Both cover SHA-512(SG2_SIG_DOMAIN || message). */
+ * Both cover SHA-512(SG2_SIG_DOMAIN_DETACHED || message). */
 #define SG2_DETACHED_SIG_MAGIC0 'A'
 #define SG2_DETACHED_SIG_MAGIC1 'S'
 #define SG2_DETACHED_SIG_MAGIC2 'S'
@@ -267,10 +272,11 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
                 char *err_out, size_t err_n);
 
 /* Streaming open: read one v2 envelope from in_fd until EOF, verify every
- * chunk and the optional signature, writing plaintext to out_fd.  The output
- * is fail-closed: on failure a seekable regular out_fd is truncated back to
- * its starting offset, while non-seekable outputs (pipes, sockets) receive
- * plaintext only after the entire envelope has verified.  Callers that need
+ * chunk and the optional signature, then write plaintext to out_fd.  The
+ * output is fail-closed for every kind of fd: plaintext is staged in an
+ * unlinked temporary file and copied to out_fd only after the entire envelope
+ * (chunks, signature trailer and EOF) has verified, so on failure out_fd is
+ * never written and existing file contents are preserved.  Callers that need
  * crash-atomic replacement should still stage in a temporary file and rename.
  * Returns 0 on success, -1 on failure (error text via err_out if non-NULL). */
 int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,

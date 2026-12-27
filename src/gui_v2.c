@@ -983,7 +983,8 @@ static int hash_file_domain(const char *path, uint8_t digest[64],
     sg_sha512_ctx ctx;
     uint8_t buf[8192];
     sg_sha512_init(&ctx);
-    sg_sha512_update(&ctx, SG2_SIG_DOMAIN, sizeof(SG2_SIG_DOMAIN) - 1u);
+    sg_sha512_update(&ctx, SG2_SIG_DOMAIN_DETACHED,
+                     sizeof(SG2_SIG_DOMAIN_DETACHED) - 1u);
     int rc = 0;
     for (;;) {
         ssize_t r = read(fd, buf, sizeof buf);
@@ -1128,7 +1129,7 @@ GtkWidget *sgui_build_sign_page(SigilUi *ui) {
         sgui_field_new("Signing key passphrase", ui->sign_key_pass_entry, NULL),
         FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(card),
-        hint_label("The signature covers SHA-512(\"ATLAS-SIGIL-V2-SIGN\" || file). ML-DSA-65 signing is hedged with fresh OS randomness.", "dim"),
+        hint_label("The signature covers SHA-512(\"ATLAS-SIGIL-V2-SIGN-DETACHED\" || file). ML-DSA-65 signing is hedged with fresh OS randomness.", "dim"),
         FALSE, FALSE, 0);
     GtkWidget *row = sgui_row_new(8);
     GtkWidget *sign_btn = sgui_button_new("Sign file", "primary");

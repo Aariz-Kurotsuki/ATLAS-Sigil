@@ -2,6 +2,12 @@
 #include "sha2.h"
 #include <string.h>
 
+/* Volatile wipe: plain memset can be optimized away on secret material. */
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 #define ROTR32(x, n) ((uint32_t)(((x) >> (n)) | ((x) << (32 - (n)))))
 #define ROTR64(x, n) ((uint64_t)(((x) >> (n)) | ((x) << (64 - (n)))))
 
@@ -125,7 +131,7 @@ void sg_sha256_final(sg_sha256_ctx *c, uint8_t out[32]) {
     store64be(pad, bits);
     sg_sha256_update(c, pad, 8u);
     for (i = 0; i < 8; i++) store32be(out + 4 * i, c->h[i]);
-    memset(c, 0, sizeof(*c));
+    wipe(c, sizeof(*c));
 }
 
 void sg_sha256(const void *data, size_t len, uint8_t out[32]) {
@@ -205,7 +211,7 @@ void sg_sha512_final(sg_sha512_ctx *c, uint8_t out[64]) {
     store64be(pad + 8, bits_lo);
     sg_sha512_update(c, pad, 16u);
     for (i = 0; i < 8; i++) store64be(out + 8 * i, c->h[i]);
-    memset(c, 0, sizeof(*c));
+    wipe(c, sizeof(*c));
 }
 
 void sg_sha512(const void *data, size_t len, uint8_t out[64]) {
@@ -236,9 +242,10 @@ void sg_hmac_sha256(const void *key, size_t keylen, const void *msg, size_t msgl
     for (i = 0; i < 64u; i++) pad[i] = (uint8_t)(kb[i] ^ 0x5cu);
     sg_sha256_init(&c); sg_sha256_update(&c, pad, 64u); sg_sha256_update(&c, inner, 32u);
     sg_sha256_final(&c, out);
-    memset(kblock, 0, sizeof(kblock));
-    memset(pad, 0, sizeof(pad));
-    memset(inner, 0, sizeof(inner));
+    wipe(kblock, sizeof(kblock));
+    wipe(pad, sizeof(pad));
+    wipe(inner, sizeof(inner));
+    wipe(&c, sizeof(c));
 }
 
 void sg_hmac_sha512(const void *key, size_t keylen, const void *msg, size_t msglen,
@@ -259,9 +266,10 @@ void sg_hmac_sha512(const void *key, size_t keylen, const void *msg, size_t msgl
     for (i = 0; i < 128u; i++) pad[i] = (uint8_t)(kb[i] ^ 0x5cu);
     sg_sha512_init(&c); sg_sha512_update(&c, pad, 128u); sg_sha512_update(&c, inner, 64u);
     sg_sha512_final(&c, out);
-    memset(kblock, 0, sizeof(kblock));
-    memset(pad, 0, sizeof(pad));
-    memset(inner, 0, sizeof(inner));
+    wipe(kblock, sizeof(kblock));
+    wipe(pad, sizeof(pad));
+    wipe(inner, sizeof(inner));
+    wipe(&c, sizeof(c));
 }
 
 /* ── HKDF ────────────────────────────────────────────────────────────────── */
@@ -307,19 +315,21 @@ int sg_hkdf_sha256(const void *salt, size_t saltlen,
             sg_sha256_update(&c, inner, 32u);
             sg_sha256_final(&c, inner2);
             memcpy(t, inner2, 32u);
-            memset(pad, 0, sizeof(pad));
-            memset(inner, 0, sizeof(inner));
-            memset(inner2, 0, sizeof(inner2));
-            memset(kblock, 0, sizeof(kblock));
+            wipe(pad, sizeof(pad));
+            wipe(inner, sizeof(inner));
+            wipe(inner2, sizeof(inner2));
+            wipe(kblock, sizeof(kblock));
+            wipe(&c, sizeof(c));
         }
+        if (counter > 1) wipe(prev, sizeof(prev));
         take = outlen - done;
         if (take > 32u) take = 32u;
         for (j = 0; j < take; j++) out[done + j] = t[j];
         done += take;
         counter++;
     }
-    memset(prk, 0, sizeof(prk));
-    memset(t, 0, sizeof(t));
+    wipe(prk, sizeof(prk));
+    wipe(t, sizeof(t));
     return 0;
 }
 
@@ -358,18 +368,20 @@ int sg_hkdf_sha512(const void *salt, size_t saltlen,
         sg_sha512_update(&c, inner, 64u);
         sg_sha512_final(&c, inner2);
         memcpy(t, inner2, 64u);
-        memset(kblock, 0, sizeof(kblock));
-        memset(pad, 0, sizeof(pad));
-        memset(inner, 0, sizeof(inner));
-        memset(inner2, 0, sizeof(inner2));
+        wipe(kblock, sizeof(kblock));
+        wipe(pad, sizeof(pad));
+        wipe(inner, sizeof(inner));
+        wipe(inner2, sizeof(inner2));
+        wipe(&c, sizeof(c));
+        if (counter > 1) wipe(prev, sizeof(prev));
         take = outlen - done;
         if (take > 64u) take = 64u;
         for (j = 0; j < take; j++) out[done + j] = t[j];
         done += take;
         counter++;
     }
-    memset(prk, 0, sizeof(prk));
-    memset(t, 0, sizeof(t));
+    wipe(prk, sizeof(prk));
+    wipe(t, sizeof(t));
     return 0;
 }
 

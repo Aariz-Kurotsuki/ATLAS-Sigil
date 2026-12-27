@@ -2,6 +2,11 @@
 #include "keccak.h"
 #include <string.h>
 
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 #define ROTL64(x, n) (((x) << (n)) | ((x) >> (64 - (n))))
 
 static const uint64_t g_rc[24] = {
@@ -114,6 +119,7 @@ void sg_sha3_256(const void *data, size_t len, uint8_t out[32]) {
     sg_keccak_absorb(&k, data, len);
     sg_keccak_finalize(&k, SG_SHA3_DOMAIN);
     sg_keccak_squeeze(&k, out, 32);
+    wipe(&k, sizeof(k));
 }
 
 void sg_sha3_512(const void *data, size_t len, uint8_t out[64]) {
@@ -122,6 +128,7 @@ void sg_sha3_512(const void *data, size_t len, uint8_t out[64]) {
     sg_keccak_absorb(&k, data, len);
     sg_keccak_finalize(&k, SG_SHA3_DOMAIN);
     sg_keccak_squeeze(&k, out, 64);
+    wipe(&k, sizeof(k));
 }
 
 void sg_shake128(const void *data, size_t len, uint8_t *out, size_t outlen) {
@@ -130,6 +137,7 @@ void sg_shake128(const void *data, size_t len, uint8_t *out, size_t outlen) {
     sg_keccak_absorb(&k, data, len);
     sg_keccak_finalize(&k, SG_SHAKE_DOMAIN);
     sg_keccak_squeeze(&k, out, outlen);
+    wipe(&k, sizeof(k));
 }
 
 void sg_shake256(const void *data, size_t len, uint8_t *out, size_t outlen) {
@@ -138,4 +146,5 @@ void sg_shake256(const void *data, size_t len, uint8_t *out, size_t outlen) {
     sg_keccak_absorb(&k, data, len);
     sg_keccak_finalize(&k, SG_SHAKE_DOMAIN);
     sg_keccak_squeeze(&k, out, outlen);
+    wipe(&k, sizeof(k));
 }

@@ -864,6 +864,37 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
                 if (in2 >= 0) close(in2);
                 if (of2 >= 0) close(of2);
             }
+            /* failure must not truncate or overwrite pre-existing output data,
+             * even when the failure happens after chunks authenticated
+             * (trailing byte after the signature trailer). */
+            {
+                static const uint8_t pre[] = "PREFIXTAIL";
+                int in2 = tmp_fd(), of2 = tmp_fd();
+                uint8_t *got = NULL; size_t gotlen = 0;
+                if (in2 >= 0 && of2 >= 0 && ctlen > 0) {
+                    uint8_t *bad = malloc(ctlen + 1);
+                    if (bad) {
+                        memcpy(bad, ct, ctlen); bad[ctlen] = 0;
+                        check(write_full(of2, pre, sizeof pre - 1u) == 0 &&
+                              lseek(of2, 6, SEEK_SET) == 6 &&
+                              write_full(in2, bad, ctlen + 1) == 0 &&
+                              lseek(in2, 0, SEEK_SET) == 0,
+                              "existing-output setup");
+                        check(sg2_open_fd(in2, of2, &oopt, err, sizeof err) == -1,
+                              "trailing data rejected with existing output");
+                        check(lseek(of2, 0, SEEK_CUR) == 6,
+                              "existing output offset untouched on failure");
+                        check(read_all(of2, &got, &gotlen) == 0 &&
+                              gotlen == sizeof pre - 1u &&
+                              memcmp(got, pre, sizeof pre - 1u) == 0,
+                              "existing output contents preserved on failure");
+                        free(bad);
+                    }
+                }
+                free(got);
+                if (in2 >= 0) close(in2);
+                if (of2 >= 0) close(of2);
+            }
             {
                 int in2 = tmp_fd(), pfd[2] = {-1, -1};
                 uint8_t pbuf[64];

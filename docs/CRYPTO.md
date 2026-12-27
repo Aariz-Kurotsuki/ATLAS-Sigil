@@ -1,15 +1,21 @@
 # ATLAS-Sigil cryptography reference (v0.9 / envelope v2)
 
-**Status: experimental, unreviewed, not audited.** Every primitive and the v2
+**Status: experimental, not audited.** Every primitive and the v2
 envelope are implemented from scratch in C99 and checked against published
-vectors and negative tests. Passing those tests is not a security proof. Do
-not protect real secrets with this build yet.
+vectors and negative tests. Two independent source reviews (ChatGPT and
+Claude) examined a trimmed source archive on 2026-12-27; their confirmed
+findings were fixed (see [NIGHT_CHECKPOINT.md](NIGHT_CHECKPOINT.md)), but this
+is source review, not an audit or a formal side-channel proof. Passing those
+tests is not a security proof. Do not protect real secrets with this build
+yet.
 
 This document specifies the **v2 "Constellation" envelope (format `0x02`)**,
 lists the primitives and their test-vector provenance, and states the limits
 honestly. The legacy v0/v0.1 text format remains specified in
 [SPEC.md](SPEC.md); v2 is additive and `encrypt`/`decrypt` still use the
-legacy format.
+legacy format. **The legacy format is cryptographically broken:** 32 bytes of
+known plaintext recover its key material and allow decryption and forgery. It
+is retained only so existing files and the legacy GUI flow keep working.
 
 ## 1. Design claim (and what is not claimed)
 
@@ -22,8 +28,10 @@ Argon2id with a mandatory 16-byte random salt and memory-hard defaults.
 
 This is **not** a new cipher and **not** a claimed cryptographic breakthrough.
 It is a careful composition of existing standards, implemented locally and
-tested against official vectors. The v2 wire format and its composition have
-not been independently reviewed.
+tested against official vectors. Two outside source reviews (ChatGPT and
+Claude, 2026-12-27) examined a trimmed source archive and their confirmed
+findings were fixed, but the wire format and its composition have not been
+audited by a cryptographer.
 
 ## 2. Primitives
 
@@ -33,11 +41,11 @@ not been independently reviewed.
 | Keccak-f[1600], SHA3-256/512, SHAKE128/256 | FIPS 202 | `src/keccak.c` | `tests/test_keccak.c` (24) |
 | ChaCha20, HChaCha20, Poly1305, ChaCha20-Poly1305, XChaCha20-Poly1305 | RFC 8439, draft-irtf-cfrg-xchacha-03 | `src/chacha.c` | `tests/test_chacha.c` (35) |
 | BLAKE2b (unkeyed + keyed) | RFC 7693 | `src/blake2b.c` | `tests/test_blake2b.c` (21) |
-| Argon2d / Argon2i / Argon2id v1.3 | RFC 9106 | `src/argon2.c` | `tests/test_argon2.c` (22) |
-| X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (97) |
+| Argon2d / Argon2i / Argon2id v1.3 | RFC 9106 | `src/argon2.c` | `tests/test_argon2.c` (26) |
+| X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (100) |
 | ML-KEM-768 | FIPS 203 | `src/mlkem.c` | `tests/test_mlkem.c` (17, incl. 7 ACVP) |
 | ML-DSA-65 | FIPS 204 | `src/mldsa.c` | `tests/test_mldsa.c` (67, incl. 17 ACVP) |
-| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (330) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
+| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (340) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
 
 Only C99, libc and POSIX are linked into the engine. No OpenSSL or other
 crypto library is used by `atlas-sigil`. Python/OpenSSL were used only as
@@ -77,7 +85,13 @@ This is a change-detector for our own format, **not** an external vector.
 - Chunk nonce prefix (16 bytes): ASCII `ATLAS-V2-CHUNK!!`.
 - HKDF-SHA512 info strings: `ATLAS-SIGIL-V2 seed` and
   `ATLAS-SIGIL-V2 recipient`.
-- Signature domain string: `ATLAS-SIGIL-V2-SIGN`.
+- Signature digest domain strings: `ATLAS-SIGIL-V2-SIGN-ENVELOPE` for
+  envelope trailers and `ATLAS-SIGIL-V2-SIGN-DETACHED` for detached signature
+  files (both Ed25519 and ML-DSA-65 use the usage-specific domain, so a
+  classical signature cannot be replayed across contexts). **Breaking change
+  (2026-12-27):** the earlier single `ATLAS-SIGIL-V2-SIGN` prefix is no
+  longer accepted; signatures made by older v2 builds fail verification and
+  must be regenerated.
 - Trailer/detached sizes: legacy Ed25519-only 102 bytes, hybrid Ed25519 +
   ML-DSA-65 5363 bytes. ML-DSA-65 contexts: `ATLAS-SIGIL-V2-ENVELOPE`
   (trailers) and `ATLAS-SIGIL-V2-DETACHED` (detached signature files).
@@ -261,13 +275,19 @@ If flags bit 0 is set, the envelope ends with a signature trailer in one of
 two layouts. Both sign the same digest:
 
 ```text
-digest = SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope_bytes_before_trailer)
+digest = SHA-512("ATLAS-SIGIL-V2-SIGN-ENVELOPE" || envelope_bytes_before_trailer)
 ```
 
 `envelope_bytes_before_trailer` is the header followed by every record
 (`LE32(ct_len) || ciphertext || tag`) in order. Ed25519 signs the 64-byte
-digest directly (as in v0.4.0); ML-DSA-65 signs it through its external
+digest directly; ML-DSA-65 signs it through its external
 interface with the context `ATLAS-SIGIL-V2-ENVELOPE` and 32 bytes of `rnd`.
+Detached signatures use the distinct digest prefix
+`ATLAS-SIGIL-V2-SIGN-DETACHED` (section 5.7), so an Ed25519 or ML-DSA
+signature from one context cannot be replayed in the other. The envelope
+digest prefix changed from the old shared `ATLAS-SIGIL-V2-SIGN` on
+2026-12-27; older v2 signed envelopes fail verification and must be
+re-signed/re-created.
 The CLI supplies fresh OS randomness (hedged, FIPS 204 recommended); library
 callers that omit `sign_mldsa_rnd` get the deterministic variant
 (`rnd = 0`). A hybrid trailer is valid only if **both** signatures verify.
@@ -452,7 +472,7 @@ hybrid (5363 bytes):
 "ASS1" || version(2) || alg(2 = Ed25519 + ML-DSA-65) ||
 ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)
 
-digest   = SHA-512("ATLAS-SIGIL-V2-SIGN" || message)
+digest   = SHA-512("ATLAS-SIGIL-V2-SIGN-DETACHED" || message)
 ed_sig   = Ed25519.Sign(ed_seed, digest)
 mldsa_sig = ML-DSA-65.Sign(mldsa_sk, digest,
                            ctx="ATLAS-SIGIL-V2-DETACHED", rnd[32])
@@ -465,9 +485,12 @@ length/layout, requires the embedded Ed25519 key (and, for hybrid, the
 embedded ML-DSA-65 key) to match `--pub` — hybrid signatures require a v2
 public identity — and then checks the signature(s) over the streamed digest.
 Both algorithms are always evaluated for hybrid signatures. Exit 0 means
-valid; any failure is non-zero. This is hash-then-sign with distinct ML-DSA
-contexts for envelopes and detached signatures, so the two uses cannot be
-confused.
+valid; any failure is non-zero. This is hash-then-sign with distinct digest
+domains for envelopes (`ATLAS-SIGIL-V2-SIGN-ENVELOPE`) and detached
+signatures (`ATLAS-SIGIL-V2-SIGN-DETACHED`) plus distinct ML-DSA contexts,
+so neither the Ed25519 nor the ML-DSA half can be replayed across contexts.
+Detached signatures created by builds before the 2026-12-27 domain change do
+not verify and must be regenerated.
 
 ### 5.8 ML-DSA-65 primitive (FIPS 204)
 
@@ -492,19 +515,27 @@ trailers and hybrid detached signatures alongside Ed25519 (sections 5.5–5.7).
 The CLI signs with the hedged variant (32 bytes of OS randomness); the library
 default remains deterministic (`rnd = 0`) when `sign_mldsa_rnd` is omitted or
 all zero, which reproducible tests use. Legacy Ed25519-only trailers and
-detached signatures remain readable. The hybrid signature composition has
-not been externally reviewed, and the from-scratch ML-DSA-65 implementation is
-not audited.
+detached signatures remain readable. The hybrid signature composition and
+the from-scratch ML-DSA-65 implementation were included in the two outside
+source reviews (2026-12-27); review notes such as secret-dependent operations
+in ML-DSA and XChaCha20-Poly1305 not being key-committing remain documented
+limits (`docs/CRYPTO.md` section 8). They are not audited.
 
 ## 6. Failure behaviour and resource use
 
 - The library API (`sg2_seal_fd`, `sg2_open_fd`) is fd-based. Callers supply
   CSPRNG randomness; the CLI reads from the OS random source. `sg2_open_fd`
-  fails closed on its output: a seekable regular file is truncated back to its
-  starting offset on failure, and non-seekable outputs (pipes/sockets) are
-  staged through an unlinked temporary file and written only after the whole
-  envelope and signature trailer verify. The CLI additionally stages output in a temporary file and
-  commits only after full verification.
+  is fail-closed for every output kind: decrypted plaintext is always staged
+  in an unlinked `tmpfile()` and copied to `out_fd` only after the whole
+  envelope and optional signature trailer verify. On failure `out_fd` is never
+  written, so pre-existing data (even for a seekable regular file positioned
+  mid-stream) is preserved; this replaces the earlier `ftruncate` rollback
+  that could destroy an existing file's tail. The CLI additionally stages
+  file output in a named temporary beside the target and commits by atomic
+  rename; tracked staging temporaries are unlinked from a signal handler on
+  `SIGINT`/`SIGTERM`/`SIGHUP`. The `tmpfile()` staging file is unlinked
+  immediately but its blocks may persist on disk until reused (forensic
+  caveat).
 - Memory: fixed 1 MiB input and 1 MiB output buffers for chunking, plus
   Argon2id working memory of `m` KiB (8–256 MiB) in seed mode only. Working
   memory is wiped before free.
@@ -538,7 +569,7 @@ not audited.
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
 atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]
 
-atlas-sigil keygen --out PRIVATE --pub PUBLIC
+atlas-sigil keygen --out PRIVATE --pub PUBLIC [--force]
                  [--passphrase-file FILE] [--argon2-mem KiB]
                  [--argon2-time N] [--argon2-lanes N]
 
@@ -573,9 +604,14 @@ atlas-sigil --help
   LF/CRLF stripped). `--argon2-*` options apply only to seed mode and are
   rejected with `--pub`.
 - `keygen` writes v2 identities (`ASK2`/`ASP2`, with ML-DSA-65 keys).
+  It refuses to replace an existing `--out` or `--pub` file unless
+  `--force` is passed (exit non-zero, existing files unchanged).
   With `--passphrase-file`, the private key is written as a 2574-byte
   encrypted `ASKE` file (Argon2id + XChaCha20-Poly1305); `--argon2-*` options
   are accepted only with `--passphrase-file`.
+- The legacy `encrypt` command prints a stderr warning that the legacy format
+  is cryptographically broken (32 known plaintext bytes recover its key);
+  `decrypt` remains available for existing legacy messages.
 - `keywrap` converts an existing plaintext v2 key to `ASKE` or rekeys an
   encrypted key (`--key-passphrase-file` unlocks the old key); `--key` and
   `--out` may be the same path, the write is atomic, legacy `ASK1` input is
@@ -624,23 +660,56 @@ atlas-sigil --help
 
 ## 8. Known limits (honest status)
 
-- **Not audited.** No external cryptographer or security review has examined
-  the code, the composition, or side-channel behaviour.
+- **Not audited.** Two outside source reviews (ChatGPT and Claude,
+  2026-12-27) examined a trimmed source archive and reproduced several issues;
+  their confirmed findings were fixed, but this is not a security audit and no
+  formal side-channel review has been performed.
 - **`inspect` reports unauthenticated header metadata.** It validates the
   fixed header fields and header length, but any header can be forged; its
   output is not evidence that an envelope is genuine or decryptable.
 - **Not formally verified.** Constant-time discipline exists in places (tag
-  compare, X25519/Ed25519 field/scalar routines, ML-KEM comparison/select),
-  but there is no formal side-channel audit; compilers, CPU caches and the
-  Argon2id memory access pattern are not analysed here. See
-  [HARDENING.md](HARDENING.md) for the M8 sanitizer, fuzz, static-analysis
-  and constant-time review notes.
-- **Legacy v0/v0.1 is weak by design** (short seed alphabet, fast KDF,
-  custom permutation). It is retained only for compatibility.
+  compare, X25519/Ed25519 field/scalar routines, ML-KEM comparison/select,
+  ML-KEM modular reduction/packing made branchless after review), but there
+  is no formal side-channel audit; compilers, CPU caches and the Argon2id
+  memory access pattern are not analysed here. The ML-DSA-65 review note about
+  secret-dependent `%`/branches was not reproduced as a timing attack and is
+  not claimed to be fully constant-time. See [HARDENING.md](HARDENING.md) for
+  the sanitizer, fuzz, static-analysis and constant-time review notes.
+- **Legacy v0/v0.1 is cryptographically broken, not merely weak.** The
+  keystream construction is unchanged from v0 to v0.1; 32 bytes of known
+  plaintext recover the key material and allow decryption and forgery. The CLI
+  prints a warning on `encrypt`/`decrypt`; the commands remain only so
+  existing legacy files and the legacy GUI flow keep working.
+- **Signature domain change is breaking.** Envelopes and detached signatures
+  created before 2026-12-27 used one shared `ATLAS-SIGIL-V2-SIGN` digest
+  prefix; they now use `ATLAS-SIGIL-V2-SIGN-ENVELOPE` and
+  `ATLAS-SIGIL-V2-SIGN-DETACHED`. Old signatures and signed envelopes fail
+  closed and must be regenerated/re-signed. This was deliberate to close the
+  cross-context Ed25519 replay finding.
+- **XChaCha20-Poly1305 is not key-committing.** In principle a ciphertext can
+  be crafted that authenticates under more than one key; the envelope binds
+  keys to headers and recipient slots, but do not treat successful
+  authentication as proving which key was intended.
+- **ML-KEM private-key hash check is skipped at decapsulation.** The FIPS 203
+  check that `dk` embeds `H(ek)` is not performed on decapsulation; malformed
+  private keys are not rejected there. Private keys produced by `keygen` are
+  consistent, and private-key files are protected by file permissions or
+  `ASKE` encryption.
+- **Accepted legacy trailers give classical-only authentication.** With
+  `--allow-legacy-signature` (or the library opt-in), a legacy Ed25519-only
+  trailer is accepted for a v2 identity and does not prove possession of the
+  ML-DSA-65 key. Because signing needs only the envelope bytes, an Ed25519 key
+  holder can sign an envelope produced by someone else without decrypting it;
+  signatures authenticate the signer and bytes, not that the signer could
+  decrypt.
 - **Passphrase strength still matters** in seed mode even with Argon2id; the
   64 MiB default raises attacker cost but does not create entropy.
-- **Untrusted envelopes can request up to 256 MiB** of Argon2id memory; this is
-  bounded but still a local resource cost.
+- **Untrusted envelopes can request up to 256 MiB and t=64 Argon2id work.**
+  The bounds are enforced before allocation, but a hostile seed-mode header can
+  still demand roughly 45 s of CPU and 256 MiB of memory on the development
+  machine (measured by the outside reviewer). This is bounded local resource
+  exposure, not a memory-safety issue; CLI users opening untrusted files in
+  seed mode should expect that cost or sandbox the command.
 - **Encrypted private key files protect keys at rest only.** Unlocking uses
   Argon2id (default 64 MiB, t=3; about 0.8 s on the development machine) and
   XChaCha20-Poly1305; a weak passphrase remains weak, and a compromised host

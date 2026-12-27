@@ -10,6 +10,8 @@ static void wipe(void *p, size_t n) {
 
 #define Q 3329u
 #define N 256u
+/* ceil(2^48 / Q): exact Barrett quotient for all values below 2^48/Q. */
+#define BARRETT_Q48 ((((uint64_t)1u << 48) + Q - 1u) / Q)
 #define K 3u
 #define ETA1 2u
 #define ETA2 2u
@@ -47,15 +49,19 @@ static const uint16_t ZINV[128] = {
 
 typedef struct { uint16_t c[N]; } poly;
 
+/* Branchless modular helpers (KyberSlash-style timing leaks avoided). */
 static uint16_t addq(uint16_t a, uint16_t b) {
-    uint16_t s = (uint16_t)(a + b);
-    return s >= Q ? (uint16_t)(s - Q) : s;
+    uint16_t t = (uint16_t)((uint16_t)(a + b) - Q);
+    return (uint16_t)(t + (Q & (uint16_t)(0u - (t >> 15))));
 }
 static uint16_t subq(uint16_t a, uint16_t b) {
-    return a >= b ? (uint16_t)(a - b) : (uint16_t)(a + Q - b);
+    uint16_t t = (uint16_t)(a - b);
+    return (uint16_t)(t + (Q & (uint16_t)(0u - (t >> 15))));
 }
 static uint16_t mulq(uint16_t a, uint16_t b) {
-    return (uint16_t)(((uint32_t)a * b) % Q);
+    uint32_t x = (uint32_t)a * b;
+    uint32_t q = (uint32_t)(((uint64_t)x * BARRETT_Q48) >> 48);
+    return (uint16_t)(x - q * Q);
 }
 
 /* ── NTT (linear transform without scaling; 7 layers) ───────────────────── */
@@ -115,8 +121,7 @@ static void byte_encode(uint8_t *out, const poly *f, unsigned d) {
     memset(out, 0, (size_t)32u * d);
     for (i = 0; i < N; i++) {
         for (j = 0; j < d; j++) {
-            if (((f->c[i] >> j) & 1u) != 0u)
-                out[bit >> 3] |= (uint8_t)(1u << (bit & 7u));
+            out[bit >> 3] |= (uint8_t)(((f->c[i] >> j) & 1u) << (bit & 7u));
             bit++;
         }
     }
@@ -154,7 +159,8 @@ static int check_12bit_canonical(const uint8_t *in, size_t ncoeff) {
 
 static uint16_t compress_d(uint16_t x, unsigned d) {
     uint32_t num = ((uint32_t)x << d) + (Q / 2u);
-    return (uint16_t)((num / Q) & ((1u << d) - 1u));
+    uint32_t q = (uint32_t)(((uint64_t)num * BARRETT_Q48) >> 48);
+    return (uint16_t)(q & ((1u << d) - 1u));
 }
 static uint16_t decompress_d(uint16_t y, unsigned d) {
     return (uint16_t)(((uint32_t)y * Q + (1u << (d - 1u))) >> d);
@@ -341,15 +347,17 @@ int sg_mlkem768_encaps(uint8_t ct[SG_MLKEM768_CT_BYTES],
 int sg_mlkem768_decaps(uint8_t ss[SG_MLKEM768_SS_BYTES],
                        const uint8_t ct[SG_MLKEM768_CT_BYTES],
                        const uint8_t dk[SG_MLKEM768_DK_BYTES]) {
-    const uint8_t *dk_pke = dk;
-    const uint8_t *ek = dk + 384u * K;
-    const uint8_t *h = dk + 384u * K + SG_MLKEM768_EK_BYTES;
-    const uint8_t *z = h + 32u;
+    const uint8_t *dk_pke, *ek, *h, *z;
     uint8_t m[32], gin[64], gout[64], ct2[SG_MLKEM768_CT_BYTES];
     uint8_t jbuf[32 + SG_MLKEM768_CT_BYTES], kbar[32];
-    uint32_t diff = 0;
+    uint32_t diff = 0, is_nonzero = 0;
+    uint8_t mask = 0, keep = 0;
     int i;
     if (!ss || !ct || !dk) return -1;
+    dk_pke = dk;
+    ek = dk + 384u * K;
+    h = dk + 384u * K + SG_MLKEM768_EK_BYTES;
+    z = h + 32u;
     pke_decrypt(m, dk_pke, ct);
     memcpy(gin, m, 32u);
     memcpy(gin + 32, h, 32u);
@@ -359,14 +367,16 @@ int sg_mlkem768_decaps(uint8_t ss[SG_MLKEM768_SS_BYTES],
     sg_shake256(jbuf, sizeof(jbuf), kbar, 32u);
     pke_encrypt(ct2, ek, m, gout + 32);
     for (i = 0; i < (int)SG_MLKEM768_CT_BYTES; i++) diff |= (uint32_t)(ct[i] ^ ct2[i]);
-    {
-        uint32_t is_nonzero = (diff | (0u - diff)) >> 31; /* 1 if ct != ct2 */
-        uint8_t mask = (uint8_t)(0u - is_nonzero);       /* 0xff on mismatch */
-        uint8_t keep = (uint8_t)~mask;
-        for (i = 0; i < 32; i++)
-            ss[i] = (uint8_t)((gout[i] & keep) | (kbar[i] & mask));
-    }
+    is_nonzero = (diff | (0u - diff)) >> 31; /* 1 if ct != ct2 */
+    mask = (uint8_t)(0u - is_nonzero);       /* 0xff on mismatch */
+    keep = (uint8_t)~mask;
+    for (i = 0; i < 32; i++)
+        ss[i] = (uint8_t)((gout[i] & keep) | (kbar[i] & mask));
     wipe(m, sizeof(m)); wipe(gin, sizeof(gin)); wipe(gout, sizeof(gout));
     wipe(ct2, sizeof(ct2)); wipe(jbuf, sizeof(jbuf)); wipe(kbar, sizeof(kbar));
+    /* FIPS 203 requires destroying the implicit-rejection comparison flag and
+     * its selection masks before returning. */
+    wipe(&diff, sizeof(diff)); wipe(&is_nonzero, sizeof(is_nonzero));
+    wipe(&mask, sizeof(mask)); wipe(&keep, sizeof(keep));
     return 0;
 }

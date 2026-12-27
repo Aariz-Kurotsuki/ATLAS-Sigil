@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +33,51 @@
 #define SIGIL_CONTRACT 1
 #define SIGIL_CIPHER "sigil-core-v0.1"
 
+/* Staging paths that hold plaintext or private keys; a fatal signal unlinks
+ * them before exiting so an interrupted command cannot leave secrets behind. */
+#define SIGIL_TMP_SLOTS 4
+#define SIGIL_TMP_PATH_MAX 4096
+static char g_tmp_paths[SIGIL_TMP_SLOTS][SIGIL_TMP_PATH_MAX];
+
+static void tmp_track(const char *path) {
+    if (!path) return;
+    for (int i = 0; i < SIGIL_TMP_SLOTS; i++) {
+        if (g_tmp_paths[i][0] == '\0') {
+            if (strlen(path) < SIGIL_TMP_PATH_MAX) {
+                memcpy(g_tmp_paths[i], path, strlen(path) + 1u);
+            }
+            return;
+        }
+    }
+}
+
+static void tmp_untrack(const char *path) {
+    if (!path) return;
+    for (int i = 0; i < SIGIL_TMP_SLOTS; i++) {
+        if (g_tmp_paths[i][0] != '\0' && strcmp(g_tmp_paths[i], path) == 0) {
+            g_tmp_paths[i][0] = '\0';
+            return;
+        }
+    }
+}
+
+static void tmp_signal_handler(int sig) {
+    for (int i = 0; i < SIGIL_TMP_SLOTS; i++) {
+        if (g_tmp_paths[i][0] != '\0') (void)unlink(g_tmp_paths[i]);
+    }
+    _exit(128 + sig);
+}
+
+static void install_tmp_signal_handlers(void) {
+    static const int sigs[] = { SIGINT, SIGTERM, SIGHUP };
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = tmp_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++)
+        (void)sigaction(sigs[i], &sa, NULL);
+}
+
 static void print_usage(FILE *out) {
     fprintf(out,
             "ATLAS-Sigil %s - from-scratch cryptography node (prototype)\n"
@@ -40,10 +86,13 @@ static void print_usage(FILE *out) {
             "  atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]\n"
             "  atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]\n"
             "      Legacy v0/v0.1 text envelopes (pair-encoded, 8-32 char seed).\n"
-            "  atlas-sigil keygen --out PRIVATE --pub PUBLIC\n"
+            "      WARNING: the legacy format is cryptographically broken; 32 known\n"
+            "      plaintext bytes recover the key.  Use seal/open for real data.\n"
+            "  atlas-sigil keygen --out PRIVATE --pub PUBLIC [--force]\n"
             "                   [--passphrase-file FILE] [--argon2-mem KiB]\n"
             "                   [--argon2-time N] [--argon2-lanes N]\n"
             "      Generate an identity (Ed25519 + X25519 + ML-KEM-768 + ML-DSA-65).\n"
+            "      --force allows replacing existing key files.\n"
             "      --passphrase-file encrypts the private key file with Argon2id +\n"
             "      XChaCha20-Poly1305 (ASKE; --argon2-* apply only with it).\n"
             "  atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS\n"
@@ -384,12 +433,14 @@ static int output_open(sigil_output *o, const char *path, int decrypt_stdio) {
     o->kind = 1;
     o->tmp_path = tmpl;
     o->target_path = target;
+    tmp_track(o->tmp_path);
     return 0;
 }
 
 static void output_abort(sigil_output *o) {
     if (o->kind != 0 && o->fd >= 0) (void)close(o->fd);
     if (o->tmp_path) {
+        tmp_untrack(o->tmp_path);
         (void)unlink(o->tmp_path);
         free(o->tmp_path);
     }
@@ -447,6 +498,7 @@ static int output_commit(sigil_output *o) {
         rc = -1;
     }
     if (rc != 0) (void)unlink(o->tmp_path);
+    tmp_untrack(o->tmp_path);
     free(o->tmp_path);
     free(o->target_path);
     o->tmp_path = NULL;
@@ -511,6 +563,7 @@ static int cmd_encrypt(const char *seed_path, const char *in_path,
     }
     uint8_t seed[SIGIL_SEED_MAX];
     size_t seed_len = 0;
+    fprintf(stderr, "atlas-sigil: WARNING: the legacy format is cryptographically broken; 32 bytes of known plaintext recover its key and allow forgery. Use seal/open for real data.\n");
     if (read_seed_file(seed_path, seed, &seed_len) != 0) return 1;
 
     uint8_t k_enc[SIGIL_KEY_SIZE];
@@ -950,7 +1003,7 @@ static int parse_u32_opt(const char *s, uint32_t *out) {
 /* ---- keygen ---- */
 static int cmd_keygen(int argc, char **argv) {
     const char *out_path = NULL, *pub_path = NULL, *pass_file = NULL;
-    int have_m = 0, have_t = 0, have_p = 0;
+    int have_m = 0, have_t = 0, have_p = 0, force = 0;
     uint32_t m_val = 0, t_val = 0, p_val = 0;
     for (int i = 0; i < argc; i++) {
         const char *arg = argv[i];
@@ -958,6 +1011,7 @@ static int cmd_keygen(int argc, char **argv) {
         if (strcmp(arg, "--out") == 0) slot = &out_path;
         else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
         else if (strcmp(arg, "--passphrase-file") == 0) slot = &pass_file;
+        else if (strcmp(arg, "--force") == 0) { force = 1; continue; }
         else if (strcmp(arg, "--argon2-mem") == 0 || strcmp(arg, "--argon2-time") == 0 ||
                  strcmp(arg, "--argon2-lanes") == 0) {
             if (i + 1 >= argc) {
@@ -1003,6 +1057,13 @@ static int cmd_keygen(int argc, char **argv) {
     if (!pass_file && (have_m || have_t || have_p)) {
         fprintf(stderr, "atlas-sigil: --argon2-* options require --passphrase-file\n");
         return 2;
+    }
+    if (!force) {
+        struct stat st;
+        if (lstat(out_path, &st) == 0 || lstat(pub_path, &st) == 0) {
+            fprintf(stderr, "atlas-sigil: keygen refuses to overwrite an existing key file (pass --force to replace it)\n");
+            return 2;
+        }
     }
     uint8_t rnd[SG2_ID_RANDOM_SIZE], krnd[SG2_KEYFILE_RANDOM_SIZE];
     uint8_t priv_buf[SG2_KEYFILE_SIZE], pub_buf[SG2_ID_PUBLIC_SIZE];
@@ -1463,7 +1524,8 @@ static int hash_stream_domain(int fd, uint8_t digest[64]) {
     sg_sha512_ctx ctx;
     uint8_t buf[8192];
     sg_sha512_init(&ctx);
-    sg_sha512_update(&ctx, SG2_SIG_DOMAIN, sizeof(SG2_SIG_DOMAIN) - 1u);
+    sg_sha512_update(&ctx, SG2_SIG_DOMAIN_DETACHED,
+                     sizeof(SG2_SIG_DOMAIN_DETACHED) - 1u);
     for (;;) {
         ssize_t r = read_some(fd, buf, sizeof buf);
         if (r < 0) {
@@ -2127,6 +2189,7 @@ static int parse_crypt_args(int argc, char **argv, crypt_args *a) {
 }
 
 int main(int argc, char **argv) {
+    install_tmp_signal_handlers();
     bool want_status = false;
     bool want_json = false;
     bool want_version = false;

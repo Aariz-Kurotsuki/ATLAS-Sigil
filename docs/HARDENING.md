@@ -97,17 +97,29 @@ compiler, CPU and microarchitecture preserves these properties.
   canonicality is checked before verification.
 - **X25519 / field arithmetic:** fixed field limbs, fixed exponent inversion,
   mask-based conditional swap in the Montgomery ladder; the shared-secret
-  routine rejects all-zero output. Low-level limb arithmetic is not audited
-  against every compiler optimization.
+  routine rejects all-zero output. The Ed25519 scalar reduction carry loop now
+  always runs all four iterations (external review F4) instead of looping on a
+  secret-dependent `carry`. Low-level limb arithmetic is not audited against
+  every compiler optimization.
 - **ML-KEM-768 decapsulation:** re-encrypts the recovered message, computes a
   full ciphertext XOR difference, derives the implicit-rejection key from
   `z || ct`, and selects between the two 32-byte secrets with a mask instead
-  of branching on the comparison.
+  of branching on the comparison. After the external review (F3),
+  `addq`/`subq`, `mulq`, `compress_d` and `byte_encode` are branchless
+  (mask-based conditional reduction and 64-bit Barrett multiply-shift instead
+  of `%`/`/`); the implicit-rejection intermediates (including the flag) are
+  volatile-wiped. The ML-DSA-65 secret-dependent `%`/branches note was not
+  reproduced as a timing attack and remains unmitigated.
 - **Curve25519 field-equality helper:** uses `memcmp` only on public encoded
   values during point decoding; it is not used on secret material.
-- **Zeroization:** secret buffers in `sigil2.c`, legacy `engine.c` and CLI
-  paths are cleared through `volatile` byte writes before return. This
-  reduces, but cannot eliminate, copies made by the compiler or OS.
+- **Zeroization:** secret buffers in `sigil2.c`, legacy `engine.c`, CLI
+  paths, HMAC/HKDF temporaries in `sha2.c` and one-shot Keccak contexts in
+  `keccak.c` are cleared through `volatile` byte writes before return (the
+  SHA-2/Keccak wiping was added after external review F5, since plain
+  `memset` was being optimized away). ML-KEM null-pointer arithmetic on
+  `dk` was also fixed (order of pointer validation) and the 32-bit Argon2id
+  `m_prime * 1024` overflow is preprocessor-guarded. This reduces, but cannot
+  eliminate, copies made by the compiler or OS.
 - **Argon2id:** uses standard data-dependent memory addressing in its
   data-dependent passes (by design of Argon2); cache/timing side channels
   from memory access are not mitigated.
@@ -151,7 +163,8 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
     `wrapped_ck`/`tag` field, identically on seal and open; wrapped-key tags and chunk tags are
     verified before plaintext is released (AEAD open checks its tag before writing plaintext);
     later failures (truncated/corrupt chunk, bad or missing signature trailer, trailing data)
-    roll back a seekable regular output or discard the unlinked staging file used for pipes.
+    discard the unlinked staging file without writing to the caller's output (the later
+    always-stage fix in section 7 replaced the original seekable-file rollback).
   - Seal random input is checked against `32 + 64*n`; all slots' `epk` and ML-KEM ciphertexts are
     staged before wrapping so the AAD is complete. Per-slot shared secrets and the unwrapped key
     attempt are wiped after every try, including failed slots; low-order X25519 slots are skipped
@@ -221,3 +234,65 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   `"invalid argument"` (NULL output/secret/passphrase).
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.
+
+## 7. Addendum: outside review round (ChatGPT + Claude, 2026-12-27)
+
+Two outside reviewers received a trimmed source archive (251,041 bytes; the
+large ML-DSA ACVP vector file was omitted to fit the upload limit) and
+returned findings with reproductions. All confirmed findings were fixed in the
+working tree; this remains source review, not an audit.
+
+- **Fail-closed output (ChatGPT P2 / Claude F8):** `sg2_open_fd` now always
+  stages plaintext in an unlinked `tmpfile()` and copies to `out_fd` only
+  after the whole envelope and signature verify. The old rollback
+  `ftruncate` could destroy pre-existing output data after partial
+  authentication. Regression test in `tests/test_sigil2.c` asserts
+  `PREFIXTAIL` is preserved and the output offset untouched on failure
+  (sigil2 now 340 checks).
+- **ML-KEM hardening (ChatGPT P2/P3, Claude F3):** implicit-rejection
+  intermediates and flag wiped via volatile helper; null-pointer arithmetic on
+  `dk` fixed; branchless `addq`/`subq`/`mulq`/`byte_encode`/`compress_d`
+  using a Barrett reciprocal; ACVP vectors still pass (17/0, 7 ACVP).
+- **Argon2id 32-bit overflow (ChatGPT P3):** `m_prime * 1024` size overflow
+  guarded only when `SIZE_MAX < 0xffffffff * 1024` so 64-bit builds don't warn.
+- **Ed25519 secret carry (Claude F4):** carry loop always runs four
+  iterations; curve tests 100/0.
+- **Wiping (Claude F5):** volatile wipes in `sha2.c` HMAC/HKDF/final paths and
+  `keccak.c` SHA3/SHAKE one-shot contexts; chacha/blake2b tests unchanged.
+- **Cross-context signature replay (Claude F2):** envelope trailers and
+  detached signatures now use distinct digest domains
+  (`ATLAS-SIGIL-V2-SIGN-ENVELOPE` and `ATLAS-SIGIL-V2-SIGN-DETACHED`).
+  This is a deliberate breaking change: signatures/envelopes made by older v2
+  builds fail closed and must be regenerated. Regression tests in
+  `tests/test_v2_cli.sh` replay a detached Ed25519 signature as a legacy
+  trailer and an envelope Ed25519 signature as detached; both are rejected.
+- **Interrupted CLI open (Claude F7):** `main.c` tracks named staging
+  temporaries and a `SIGINT`/`SIGTERM`/`SIGHUP` handler unlinks them before
+  `_exit`. Regression test holds a FIFO open and sends SIGTERM, asserting no
+  `*.tmp.*` plaintext remains and no output is published. (GUI staging does
+  not yet install a signal handler.)
+- **Keygen overwrite (Claude F9):** `keygen` now refuses to overwrite an
+  existing `--out` or `--pub` file unless `--force` is given; regression
+  tests cover refusal (files unchanged, no partial key) and `--force`.
+- **Legacy format break (Claude F1, Critical):** 32 bytes of known plaintext
+  recover the legacy key and allow decryption and forgery. Legacy encryption
+  is kept because compatibility and the legacy GUI flow are required, but
+  `encrypt`/`decrypt` print a prominent warning and docs now call the format
+  **cryptographically broken**. `encrypt` was not removed; this is an explicit
+  compatibility trade-off, not a fix of the legacy cipher.
+- **Accepted limits not changed:** Argon2id hostile-header cost (bounded to
+  256 MiB / t=64, ~45 s measured; documented in CRYPTO.md §8),
+  XChaCha20-Poly1305 not key-committing, ML-KEM decapsulation skipping the
+  FIPS 203 private-key hash check, ML-DSA secret-dependent `%`/branches not
+  reproduced as an attack, multi-recipient shared content key, and
+  re-signing without decryption semantics (documented in CRYPTO.md §8).
+- **Verification after this round:** `make test` passed after the fixes
+  (sha2 43/0, keccak 24/0, chacha 35/0, blake2b 21/0, argon2 26/0, mlkem
+  17/0 incl. 7 ACVP, mldsa 67/0 incl. 17 ACVP, curve 100/0, sigil2 340/0,
+  fuzz 432/0, legacy/v2 CLI and GUI argument tests); `make sanitize`
+  (ASan+UBSan) passed with rc=0 after the ChatGPT fixes and F3/F4/F5 edits;
+  see NIGHT_CHECKPOINT.md for the final post-doc/build verification.
+- **Reviewer coverage gaps:** Claude did not build/run the GUI and skipped
+  passphrase-mode/pipe-output fuzzing; ChatGPT could not run the omitted
+  ML-DSA ACVP vector file (it passes in the local full tree). Neither review
+  is a substitute for a human cryptographic audit.

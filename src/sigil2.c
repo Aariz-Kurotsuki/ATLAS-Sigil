@@ -9,11 +9,9 @@
 #include "sha2.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define SEED_OFF_SALT 14u
@@ -519,7 +517,8 @@ typedef struct {
 
 static void sig_hash_begin(sig_hash *h, const uint8_t *hdr, size_t hdrlen) {
     sg_sha512_init(&h->ctx);
-    sg_sha512_update(&h->ctx, SG2_SIG_DOMAIN, sizeof(SG2_SIG_DOMAIN) - 1u);
+    sg_sha512_update(&h->ctx, SG2_SIG_DOMAIN_ENVELOPE,
+                     sizeof(SG2_SIG_DOMAIN_ENVELOPE) - 1u);
     sg_sha512_update(&h->ctx, hdr, hdrlen);
     h->active = 1;
 }
@@ -890,8 +889,7 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     uint64_t idx;
     uint8_t rec[4], tag[SG2_TAG_SIZE];
     FILE *stage = NULL;
-    int write_fd = out_fd, rollback_out = 0, wrote_any = 0;
-    off_t start_off = 0;
+    int write_fd = -1;
 
     if (err_out && err_n) err_out[0] = '\0';
     if (!opt) { set_err(err_out, err_n, "internal error: missing options"); return -1; }
@@ -1086,25 +1084,15 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     }
     if (signed_env) sig_hash_begin(&sh, hdr, hdrlen);
 
-    /* Fail closed on output: a regular seekable file is rolled back to its
-     * starting offset on failure; pipes and other non-seekable outputs receive
-     * plaintext through an unlinked staging file only after the whole
-     * envelope (chunks, signature trailer and EOF) has been verified. */
-    {
-        struct stat outst;
-        int fl = fcntl(out_fd, F_GETFL);
-        if (fstat(out_fd, &outst) == 0 && S_ISREG(outst.st_mode) &&
-            fl >= 0 && !(fl & O_APPEND)) {
-            off_t off = lseek(out_fd, 0, SEEK_CUR);
-            if (off >= 0) { start_off = off; rollback_out = 1; }
-        }
-        if (!rollback_out) {
-            stage = tmpfile();
-            if (!stage || (write_fd = fileno(stage)) < 0) {
-                set_err(err_out, err_n, "cannot create temporary output staging file");
-                goto cleanup;
-            }
-        }
+    /* Fail closed on output: plaintext is staged in an unlinked temporary
+     * file and copied to out_fd only after the whole envelope (chunks,
+     * signature trailer and EOF) has verified.  Nothing is written to out_fd
+     * on failure, so existing output-file contents are never truncated or
+     * partially overwritten. */
+    stage = tmpfile();
+    if (!stage || (write_fd = fileno(stage)) < 0) {
+        set_err(err_out, err_n, "cannot create temporary output staging file");
+        goto cleanup;
     }
 
     inbuf = malloc(SG2_CHUNK_SIZE);
@@ -1154,7 +1142,6 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
             goto cleanup;
         }
         if (ct_len > 0) {
-            wrote_any = 1;
             if (write_full(write_fd, outbuf, ct_len) != 0) {
                 set_err(err_out, err_n, "output write failed");
                 goto cleanup;
@@ -1286,10 +1273,6 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     rc = 0;
 
 cleanup:
-    if (rc != 0 && rollback_out && wrote_any) {
-        (void)ftruncate(out_fd, start_off);
-        (void)lseek(out_fd, start_off, SEEK_SET);
-    }
     if (stage) fclose(stage);
     if (work) { wipe(work, work_bytes); free(work); }
     if (inbuf) { wipe(inbuf, SG2_CHUNK_SIZE); free(inbuf); }
