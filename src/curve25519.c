@@ -1,8 +1,9 @@
 /* curve25519.c — from-scratch X25519 (RFC 7748) and Ed25519 (RFC 8032).
  *
  * Field: GF(2^255 - 19), radix 2^51, 5 uint64_t limbs (fe).  Products are
- * accumulated in 128-bit integers (unsigned __int128, supported by GCC and
- * Clang on x86-64/arm64; C99 + libc only at the source level).
+ * accumulated in 128-bit integers: native unsigned __int128 when the compiler
+ * provides it (GCC/Clang on x86-64/arm64), otherwise a portable two-limb
+ * fallback so 32-bit targets without __int128 still build and run.
  * Scalars mod L = 2^252 + 27742317777372353535851937790883648493:
  * 4x64-bit limbs, constant-time 512-bit long division reduction, and
  * schoolbook 256x256->512 multiply-add.  No heap, no lookup tables.
@@ -19,7 +20,45 @@ static void wipe(void *p, size_t n) {
     while (n--) *v++ = 0;
 }
 
+#if defined(__SIZEOF_INT128__)
 typedef unsigned __int128 u128;
+#define SG_HAVE_U128 1
+#else
+/* Portable fallback for targets without 128-bit integers (e.g. i386). */
+typedef struct { uint64_t lo, hi; } u128;
+#define SG_HAVE_U128 0
+static u128 u128_from(uint64_t v) {
+    u128 r;
+    r.lo = v; r.hi = 0;
+    return r;
+}
+static u128 u128_add(u128 a, u128 b) {
+    u128 r;
+    r.lo = a.lo + b.lo;
+    r.hi = a.hi + b.hi + (r.lo < a.lo ? 1u : 0u);
+    return r;
+}
+static u128 u128_mul(uint64_t a, uint64_t b) {
+    uint64_t a0 = (uint32_t)a, a1 = a >> 32;
+    uint64_t b0 = (uint32_t)b, b1 = b >> 32;
+    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+    u128 r;
+    r.lo = (p00 & 0xffffffffu) | (mid << 32);
+    r.hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return r;
+}
+static u128 u128_mul_small(u128 a, uint64_t k) {
+    u128 p = u128_mul(a.lo, k), r;
+    r.lo = p.lo;
+    r.hi = p.hi + a.hi * k;
+    return r;
+}
+/* Only used on fe_mul totals, whose high word is below 2^51. */
+static uint64_t u128_shr51(u128 a) {
+    return (a.hi << 13) | (a.lo >> 51);
+}
+#endif
 
 #define FE_MASK ((((uint64_t)1) << 51) - 1)
 
@@ -37,10 +76,10 @@ static void store64le(uint8_t *s, uint64_t v) {
     for (i = 0; i < 8; i++) { s[i] = (uint8_t)v; v >>= 8; }
 }
 static uint64_t sub_borrow(uint64_t a, uint64_t b, uint64_t *borrow) {
-    u128 bb = (u128)b + *borrow;
-    uint64_t r = (uint64_t)((u128)a - bb);
-    *borrow = ((u128)a < bb) ? 1u : 0u;
-    return r;
+    uint64_t bb = b + *borrow;
+    uint64_t br = ((bb < b) || (a < bb)) ? 1u : 0u;
+    *borrow = br;
+    return a - bb;
 }
 
 /* ---- field arithmetic ---- */
@@ -87,8 +126,9 @@ static void fe_neg(fe *h, const fe *f) {
 /* h = f * g mod 2^255-19.  19*f_i*g_j terms fold the top 2^255. */
 static void fe_mul(fe *h, const fe *f, const fe *g) {
     const uint64_t *a = f->v, *b = g->v;
-    u128 t0, t1, t2, t3, t4, c;
     uint64_t r0, r1, r2, r3, r4;
+#if SG_HAVE_U128
+    u128 t0, t1, t2, t3, t4, c;
 
     t0 = (u128)a[0] * b[0]
        + 19u * ((u128)a[1] * b[4] + (u128)a[2] * b[3]
@@ -107,6 +147,39 @@ static void fe_mul(fe *h, const fe *f, const fe *g) {
     c = t2 >> 51; r2 = (uint64_t)t2 & FE_MASK; t3 += c;
     c = t3 >> 51; r3 = (uint64_t)t3 & FE_MASK; t4 += c;
     c = t4 >> 51; r4 = (uint64_t)t4 & FE_MASK; r0 += (uint64_t)c * 19u;
+#else
+    u128 t0, t1, t2, t3, t4;
+    uint64_t c;
+
+    t0 = u128_add(u128_mul(a[0], b[0]),
+         u128_mul_small(u128_add(
+             u128_add(u128_mul(a[1], b[4]), u128_mul(a[2], b[3])),
+             u128_add(u128_mul(a[3], b[2]), u128_mul(a[4], b[1]))), 19u));
+    t1 = u128_add(u128_add(u128_mul(a[0], b[1]), u128_mul(a[1], b[0])),
+         u128_mul_small(u128_add(
+             u128_add(u128_mul(a[2], b[4]), u128_mul(a[3], b[3])),
+             u128_mul(a[4], b[2])), 19u));
+    t2 = u128_add(
+         u128_add(u128_add(u128_mul(a[0], b[2]), u128_mul(a[1], b[1])),
+                  u128_mul(a[2], b[0])),
+         u128_mul_small(u128_add(u128_mul(a[3], b[4]), u128_mul(a[4], b[3])), 19u));
+    t3 = u128_add(
+         u128_add(u128_add(u128_add(u128_mul(a[0], b[3]), u128_mul(a[1], b[2])),
+                           u128_mul(a[2], b[1])),
+                  u128_mul(a[3], b[0])),
+         u128_mul_small(u128_mul(a[4], b[4]), 19u));
+    t4 = u128_add(
+         u128_add(u128_add(u128_add(u128_mul(a[0], b[4]), u128_mul(a[1], b[3])),
+                           u128_mul(a[2], b[2])),
+                  u128_mul(a[3], b[1])),
+         u128_mul(a[4], b[0]));
+
+    c = u128_shr51(t0); r0 = t0.lo & FE_MASK; t1 = u128_add(t1, u128_from(c));
+    c = u128_shr51(t1); r1 = t1.lo & FE_MASK; t2 = u128_add(t2, u128_from(c));
+    c = u128_shr51(t2); r2 = t2.lo & FE_MASK; t3 = u128_add(t3, u128_from(c));
+    c = u128_shr51(t3); r3 = t3.lo & FE_MASK; t4 = u128_add(t4, u128_from(c));
+    c = u128_shr51(t4); r4 = t4.lo & FE_MASK; r0 += c * 19u;
+#endif
 
     h->v[0] = r0; h->v[1] = r1; h->v[2] = r2; h->v[3] = r3; h->v[4] = r4;
     fe_carry(h);
@@ -388,6 +461,7 @@ static void sc_muladd(uint8_t out[32], const uint8_t a[32], const uint8_t b[32],
     sc_frombytes(B, b);
     sc_frombytes(C, c);
     memset(p, 0, sizeof(p));
+#if SG_HAVE_U128
     for (i = 0; i < 4; i++) {
         carry = 0;
         for (j = 0; j < 4; j++) {
@@ -411,6 +485,32 @@ static void sc_muladd(uint8_t out[32], const uint8_t a[32], const uint8_t b[32],
         p[i] = (uint64_t)t;
         carry = t >> 64;
     }
+#else
+    for (i = 0; i < 4; i++) {
+        carry = u128_from(0);
+        for (j = 0; j < 4; j++) {
+            t = u128_add(u128_add(u128_mul(A[i], B[j]), u128_from(p[i + j])),
+                         carry);
+            p[i + j] = t.lo;
+            carry = u128_from(t.hi);
+        }
+        p[i + 4] = carry.lo;
+    }
+    /* add c to low 256 bits */
+    carry = u128_from(0);
+    for (i = 0; i < 4; i++) {
+        t = u128_add(u128_add(u128_from(p[i]), u128_from(C[i])), carry);
+        p[i] = t.lo;
+        carry = u128_from(t.hi);
+    }
+    /* Always run all four iterations: the loop must not depend on the
+     * secret carry value. */
+    for (i = 4; i < 8; i++) {
+        t = u128_add(u128_from(p[i]), carry);
+        p[i] = t.lo;
+        carry = u128_from(t.hi);
+    }
+#endif
     sc_reduce(r, p);
     sc_tobytes(out, r);
     wipe(A, sizeof(A)); wipe(B, sizeof(B)); wipe(C, sizeof(C));

@@ -10,7 +10,9 @@ compatibility with existing files and the legacy GUI flow. Two outside source
 reviews (ChatGPT and Claude, 2026-12-27, trimmed source archive) were triaged
 and their confirmed findings fixed; this is not an audit and v2 is still not
 for real secrets. The complete v2 cryptographic specification, vector
-provenance and CLI details live in [CRYPTO.md](CRYPTO.md).
+provenance and CLI details live in [CRYPTO.md](CRYPTO.md). The audit scope,
+threat model, evidence matrix and known-limits register live in
+[AUDIT_SCOPE.md](AUDIT_SCOPE.md).
 
 ## 1. Roles
 

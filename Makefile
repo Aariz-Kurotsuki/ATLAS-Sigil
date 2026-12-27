@@ -115,6 +115,26 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 	@if [ -x ./atlas-sigil-gui ]; then ./tests/test_gui.sh ./atlas-sigil-gui; \
 	else echo "atlas-sigil GUI argument tests: skipped (GUI not built)"; fi
 
+# --- Optional evidence harnesses (test-only; never required to build/use) ---
+# Differential harness: compares our primitives and v2 envelopes against
+# Python cryptography/PyNaCl.  Skips cleanly (exit 0) if they are absent.
+tests/diff_runner: tests/diff_runner.c $(CRYPTO_SRC) $(CRYPTO_HDR)
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -Isrc -o $@ tests/diff_runner.c $(CRYPTO_SRC) $(LDFLAGS)
+
+differential: tests/diff_runner
+	@python3 -c 'import cryptography, nacl' >/dev/null 2>&1 || { \
+	  echo "differential: skipped (python3 + cryptography + PyNaCl not installed; optional)"; exit 0; }
+	python3 tests/differential.py --rounds $(if $(ROUNDS),$(ROUNDS),1)
+
+# Coverage-guided fuzzing via clang/libFuzzer; tests/run_fuzz.sh skips if absent.
+FUZZ_SECONDS ?= 60
+fuzz:
+	./tests/run_fuzz.sh $(FUZZ_SECONDS)
+
+# Compiler/flag matrix (gcc/clang x optimisation levels); optional.
+matrix:
+	./tests/run_matrix.sh
+
 # AddressSanitizer + UndefinedBehaviorSanitizer run of the whole suite.
 # Leaves sanitizer-built binaries; run "make clean" before a normal build.
 SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g
@@ -129,7 +149,8 @@ clean:
 	      tests/test_engine tests/test_message tests/test_sha2 \
 	      tests/test_keccak tests/test_chacha tests/test_blake2b \
 	      tests/test_argon2 tests/test_curve tests/test_mlkem tests/test_mldsa \
-	      tests/test_sigil2 tests/test_sigil2_fuzz *.o
+	      tests/test_sigil2 tests/test_sigil2_fuzz tests/diff_runner \
+	      tests/fuzz_sigil2 tests/fuzz_seed_gen crash-* leak-* timeout-* oom-* *.o
 
 install: atlas-sigil $(INSTALL_GUI_DEPS)
 	install -d "$(DESTDIR)$(BINDIR)"
@@ -168,4 +189,4 @@ uninstall:
 	  fi; \
 	fi
 
-.PHONY: all gui test sanitize clean install uninstall
+.PHONY: all gui test sanitize clean install uninstall differential fuzz matrix

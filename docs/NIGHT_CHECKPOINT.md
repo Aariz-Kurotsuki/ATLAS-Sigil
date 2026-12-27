@@ -801,3 +801,49 @@ otherwise keep status current without pushing.
   fuzzing; ChatGPT could not run the omitted ML-DSA ACVP vectors (local full tree passes).
   Neither review is an audit; status remains "not audited".
 - Bloom-X untouched (`fc43257` local, `bloomx/stdlib/sigil.bx`, not pushed).
+
+## Evidence sprint: differential, fuzz, matrix, truth sheet, README preview (2026-12-27 late night +06)
+
+- Goal: make the v0.9.0 evidence independently reproducible and present the
+  project honestly in README with real output and a real screenshot.
+- New files: `docs/AUDIT_SCOPE.md` (truth sheet, 10 sections incl. known-limits
+  register L1–L16 and reviewer questions), `docs/preview-gui.png` (real
+  screenshot of the Seal page under Xvfb, 1190x886 PNG, 165,978 B),
+  `tests/differential.py`, `tests/diff_runner.c`, `tests/run_fuzz.sh`,
+  `tests/fuzz_sigil2.c`, `tests/fuzz_seed_gen.c`, `tests/fuzz_keys.h`,
+  `tests/run_matrix.sh`.
+- Changed: `src/curve25519.c` (portable 128-bit fallback for 32-bit targets
+  without `__int128`; native path unchanged), `Makefile` (`differential`,
+  `fuzz`, `matrix` targets, updated `clean`/`.PHONY`), `.gitignore`
+  (harness binaries, corpus, crash artifacts), `README.md` (rewritten:
+  measured evidence table, real CLI transcript, preview PNG, honest limits),
+  `docs/CRYPTO.md` and `docs/SPEC.md` (differential/fuzz mention,
+  AUDIT_SCOPE links), `docs/HARDENING.md` (§8 evidence sprint).
+- Measured evidence:
+  - Differential soak 25 rounds: **12,975 passed, 0 failed**, 138 s
+    (soak found a harness-only `chacha_xor` counter-wrap test edge; both
+    accept and reject paths now tested).
+  - Deterministic fuzz `./tests/test_sigil2_fuzz 500`: **3652 passed,
+    0 failed**, 56 s.
+  - libFuzzer 180 s: **3083 runs, cov 2299, ft 4782**, corpus 118/597 KB,
+    no crash/leak/timeout/OOM artifacts; 60 s baseline 1474 runs, cov 2285,
+    ft 4543, corpus 83/410 KB; harness-only stack-buffer bug found and fixed
+    during bring-up.
+  - `make sanitize`: rc=0, 0 ASan/UBSan/leak diagnostics, 150 s; GUI skipped
+    under sanitizers.
+  - `make matrix`: **10/10 PASS, 0 warnings**, 858 s — gcc 16.2.1 and
+    clang 23.1.7 at `-O0/-O2/-O3/-Os`, gcc `-m32 -O2`, clang `-m32 -O2`;
+    release build restored and verified. The matrix found the real 32-bit
+    `unsigned __int128` portability bug, fixed as above and independently
+    reviewed (no defects; native/fallback differential identical).
+- Final verification (main tree, release binaries): `make clean && make
+  atlas-sigil atlas-sigil-gui` 0 warnings in 30 s; versions 0.9.0;
+  `make test` ALL PASS including GUI argument tests; `git diff --check`
+  clean; no crash/leak artifacts.
+- CLI demo transcript captured verbatim from `./atlas-sigil` (keygen, seal,
+  inspect, open with both recipients, verify, tampered open fails closed with
+  no output, passphrase mode, hash, bench, version) and inserted into README.
+- CATF-NTU email draft updated at `/tmp/opencode/catf-email-draft.md`
+  (bounded source critique request, not an audit; not sent).
+- Next: commit evidence sprint to `main`, push `origin main` after local
+  verification; then ready for the next project. Bloom-X untouched.

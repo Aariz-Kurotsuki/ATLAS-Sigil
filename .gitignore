@@ -14,6 +14,14 @@ tests/test_mldsa
 tests/test_curve
 tests/test_sigil2
 tests/test_sigil2_fuzz
+tests/diff_runner
+tests/fuzz_sigil2
+tests/fuzz_seed_gen
+tests/fuzz_corpus/
+crash-*
+leak-*
+timeout-*
+oom-*
 *.o
 *.swp
 *~

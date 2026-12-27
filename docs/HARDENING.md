@@ -296,3 +296,80 @@ working tree; this remains source review, not an audit.
   passphrase-mode/pipe-output fuzzing; ChatGPT could not run the omitted
   ML-DSA ACVP vector file (it passes in the local full tree). Neither review
   is a substitute for a human cryptographic audit.
+
+## 8. Addendum: evidence sprint (2026-12-27 late night)
+
+New test-only tooling (optional; never needed for `make test` or normal
+builds; skip cleanly with exit 0 when dependencies are missing):
+
+- `tests/differential.py` + `tests/diff_runner.c` — independent Python
+  re-encoding of every primitive and the v2 envelope, cross-checked against
+  `cryptography`, PyNaCl and `openssl` where deterministic (519 checks per
+  round): hashes/HMAC/HKDF, ChaCha20/HChaCha20/Poly1305/AEAD, Argon2id,
+  X25519/Ed25519, ML-KEM-768, ML-DSA-65, identity encoding, seed-mode
+  envelopes (both directions, byte equality, boundaries 0/1/1000/1 MiB ± 1),
+  recipient envelopes (unsigned, hybrid-signed, legacy trailer),
+  multi-recipient envelopes (2–3 recipients, signed/unsigned), ASKE keyfiles.
+  Enabled as `make differential [ROUNDS=N]`.
+- `tests/fuzz_sigil2.c` — libFuzzer target (7 selectors: v2 open for
+  recipient unsigned/signed/legacy-signer, seed, multi; ASKE unwrap; identity
+  decode/encode) with Argon2 parameters clamped and a failed-open
+  output-untouched invariant. `tests/run_fuzz.sh [SECONDS]` builds with
+  clang + ASan/UBSan + libFuzzer; enabled as `make fuzz FUZZ_SECONDS=N`.
+- `tests/run_matrix.sh` — full `make test` per compiler/flag combination,
+  checks warning counts, restores the normal release build and verifies
+  versions. Enabled as `make matrix`.
+
+Measured results (2026-12-27, Artix Linux x86-64, gcc 16.2.1, clang 23.1.7,
+Python 3.14, `cryptography` 51.0.1, PyNaCl 1.6.2):
+
+| Check | Result |
+| --- | --- |
+| Differential soak, 25 rounds (seeds 20261227+), isolated copy | **12,975 passed, 0 failed** in 138 s |
+| Deterministic fuzz soak, `./tests/test_sigil2_fuzz 500` | **3652 passed, 0 failed** in 56 s (recipient 500, seed 8, multi 12) |
+| libFuzzer soak, 180 s | **3083 runs, 2299 edges, 4782 features**, corpus 118 (597 KB), ~16 exec/s, 351 MB RSS, no crash/leak/timeout/OOM artifacts |
+| libFuzzer baseline, 60 s | 1474 runs, 2285 edges, 4543 features, corpus 83 (410 KB) |
+| `make sanitize` (ASan + UBSan + leak detection, UBSan halt) | **rc=0, 0 diagnostics** in 150 s; GUI skipped under sanitizers |
+| Compiler/flag matrix | **10 passed, 0 failed, 0 skipped** (858 s), 0 warnings per combo: gcc and clang × `-O0/-O2/-O3/-Os`, plus `gcc -m32 -O2` and `clang -m32 -O2` |
+| Post-sanitize release build + `make test` | 0 warnings; ALL PASS including GUI argument tests (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`) |
+
+Issues found and what they were:
+
+- **Real portability bug (fixed):** `src/curve25519.c` used `unsigned
+  __int128` unconditionally, so `-m32` failed to compile under gcc and clang.
+  Fixed with a `__SIZEOF_INT128__`-guarded portable two-limb fallback
+  (`u128` struct + add/mul/mul_small/shr51 helpers and portable
+  `fe_mul`/`sc_muladd` branches); the native 64-bit code path is unchanged.
+  An independent read-only review checked overflow bounds, borrow logic, the
+  64×64→128 split and warning-free compilation on both paths, and a targeted
+  native-vs-fallback differential across 992 boundary/random lines was
+  byte-identical. `test_curve` 100/0 on native, forced fallback and `-m32`.
+  The fallback is slower than `__int128` on 32-bit targets; no timing claim
+  is made.
+- **Harness-only edge cases (fixed, not library bugs):**
+  `differential.py` `chacha_xor` randomly paired a near-wrapping counter
+  (`0xfffffffd`) with a 513-byte input; the C code correctly rejected the
+  32-bit counter wrap, and the test now asserts both the accept and the
+  reject path. During libFuzzer bring-up, the harness `run_identity` passed
+  a secret-identity-sized stack buffer to the public-id encoder; the harness
+  buffer was resized. No library defect was found by either harness.
+- `run_matrix.sh` runs in the main tree and restores the release build at
+  the end; the long soaks ran in isolated copies (`/tmp/opencode/soak-*`)
+  to avoid concurrent edits to shared build outputs.
+
+Remaining limits: the differential harness is our own independent Python
+encoding of the same spec (not a third-party implementation of v2 envelope
+semantics); fuzzing time is bounded, not exhaustive; the matrix covers only
+x86-64 and x86-32 on one machine; no valgrind, AFL, liboqs or constant-time
+measurement tool (dudect) was available; the outside reviews were LLM
+source reviews, not a human audit. Status remains **not audited**.
+
+Reproduce:
+
+```sh
+make differential ROUNDS=25   # needs python3 + cryptography + PyNaCl
+make fuzz FUZZ_SECONDS=180    # needs clang with libFuzzer
+make matrix                   # gcc, clang, python3; -m32 combos skipped if unavailable
+make sanitize                 # then make clean && make atlas-sigil atlas-sigil-gui
+make test
+```

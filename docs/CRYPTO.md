@@ -7,7 +7,8 @@ Claude) examined a trimmed source archive on 2026-12-27; their confirmed
 findings were fixed (see [NIGHT_CHECKPOINT.md](NIGHT_CHECKPOINT.md)), but this
 is source review, not an audit or a formal side-channel proof. Passing those
 tests is not a security proof. Do not protect real secrets with this build
-yet.
+yet. See [AUDIT_SCOPE.md](AUDIT_SCOPE.md) for the consolidated scope, threat
+model, evidence matrix and known-limits register.
 
 This document specifies the **v2 "Constellation" envelope (format `0x02`)**,
 lists the primitives and their test-vector provenance, and states the limits
@@ -64,7 +65,7 @@ independent cross-checks during development.
 | Ed25519 | RFC 8032 §7.1 TEST 1, 2, 3, SHA(abc) and TEST 1024; tamper and malformed-signature tests. |
 | ML-KEM-768 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`, retrieved 2026-12-27. `tests/vectors_mlkem768_acvp.txt` records the URLs and holds 2 keyGen, 3 encapsulation and 2 decapsulation cases (7 total). |
 | ML-DSA-65 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-DSA-keyGen-FIPS204`, `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204`, retrieved 2026-12-27. `tests/vectors_mldsa65_acvp.txt` records the URLs and holds 2 keyGen, 6 sigGen (external, internal and externalMu; deterministic and hedged) and 9 sigVer (valid plus negative) cases (17 total). Extra tests cover determinism, context lengths 0/5/255/256, external/internal equivalence, tampering, malformed hints and bad arguments. |
-| v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. Identity and signature tests cover v1 and v2 identity bundles, encrypted private key files (wrap/unwrap, wrong passphrase, header/ciphertext/tag tampering, bounds), legacy Ed25519-only trailers/detached signatures, hybrid Ed25519 + ML-DSA-65 trailers/detached signatures, expected-signer mismatches (Ed25519, ML-DSA-65 and full identity), downgrade protection, and every trailer region. |
+| v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. Identity and signature tests cover v1 and v2 identity bundles, encrypted private key files (wrap/unwrap, wrong passphrase, header/ciphertext/tag tampering, bounds), legacy Ed25519-only trailers/detached signatures, hybrid Ed25519 + ML-DSA-65 trailers/detached signatures, expected-signer mismatches (Ed25519, ML-DSA-65 and full identity), downgrade protection, and every trailer region. In addition, the optional test-only differential harness (`tests/differential.py`, 519 checks per round) recomputes every primitive in Python/OpenSSL/PyNaCl and builds/opens seed, recipient, multi-recipient and ASKE files from this document in both directions, comparing bytes where deterministic. The coverage-guided libFuzzer target (`tests/fuzz_sigil2.c`) exercises malformed open/keyfile/identity inputs under ASan/UBSan. See [AUDIT_SCOPE.md](AUDIT_SCOPE.md) §5. |
 
 `tests/test_sigil2.c` also pins one **self-generated regression digest**:
 the SHA-256 of a fixed seed-mode envelope built from a fixed plaintext,
@@ -663,7 +664,8 @@ atlas-sigil --help
 - **Not audited.** Two outside source reviews (ChatGPT and Claude,
   2026-12-27) examined a trimmed source archive and reproduced several issues;
   their confirmed findings were fixed, but this is not a security audit and no
-  formal side-channel review has been performed.
+  formal side-channel review has been performed. The consolidated truth sheet
+  and known-limits register are in [AUDIT_SCOPE.md](AUDIT_SCOPE.md).
 - **`inspect` reports unauthenticated header metadata.** It validates the
   fixed header fields and header length, but any header can be forged; its
   output is not evidence that an envelope is genuine or decryptable.
