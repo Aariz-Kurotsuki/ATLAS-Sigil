@@ -1,7 +1,7 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 06:20 +06
-Current phase: M1–M10 complete; M11 (ML-DSA-65 primitive) implemented, tested and being committed.
+Updated: 2026-12-27 07:07 +06
+Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
 Goal (user directive 03:15, extended): evolve ATLAS-Sigil into a quantum-hard-design, from-scratch
@@ -29,7 +29,10 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
 - [x] M11 ML-DSA-65 (FIPS 204) primitive — src/mldsa.{c,h}, tests/test_mldsa.c (67/67 incl. 17 official
       ACVP sample vectors), tests/vectors_mldsa65_acvp.txt; wired into Makefile (test + sanitize + clean).
       Committed in atlas-sigil this turn (see git log). Suite wiring still pending (M12).
-- [ ] M12 hybrid Ed25519 + ML-DSA-65 signatures in v2 envelope/detached sigs + identities + CLI (pending).
+- [x] M12 hybrid Ed25519 + ML-DSA-65 signatures in v2 envelope/detached sigs + identities + CLI (v0.5.0).
+- [x] M12.1 hedged ML-DSA signing in CLI (v0.5.1); M13 downgrade protection (v0.6.0);
+      M14 encrypted ASKE private keys (v0.7.0); M15 keywrap command (v0.8.0);
+      M16 multi-recipient envelopes, mode 0x03 (v0.9.0, committed locally).
 
 ## M8 delivered
 - `tests/test_sigil2_fuzz.c`: fixed-seed deterministic fuzz harness wired into `make test`.
@@ -341,10 +344,59 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   release binary rebuilt warning-free afterwards.
 - Time at M15 completion: 2026-12-27 06:55 +06.
 
+## M16 delivered (atlas-sigil, v0.9.0)
+- Multi-recipient envelope mode, additive wire mode `0x03` (v2 envelope unchanged for modes 1/2):
+  - Header: fixed 14 bytes (mode 0x03, flags as usual, chunk size, reserved) || LE32 recipient
+    count n || n entries of 1168 bytes. Entry = epk(32) || mlkem_ct(1088) || wrapped_ck(32) ||
+    tag(16). Header size 18 + 1168*n; 1 <= n <= 16 (max 18706 bytes, SG2_MAX_HDR_SIZE).
+  - Key schedule: caller supplies 32 + 64*n random bytes (CK32, then per-recipient eph32||mlm32).
+    Slot i: X25519 ephemeral + ML-KEM-768 encaps to recipient i. A = full header with all
+    wrapped_ck/tag fields zeroed; kek||nonce = HKDF-SHA512(salt=A, IKM=ss_ec||ss_kem,
+    info="ATLAS-SIGIL-V2 multi-wrap", L=56); wrapped_ck||tag = XChaCha20-Poly1305.Seal(kek,
+    nonce, AAD=A, plaintext=CK). Chunk stream keyed by CK with full header as chunk AAD, so any
+    tamper in any slot fails for every recipient.
+  - Open: validates count 1..16 and header; tries the single recipient_sk against each slot in
+    order (low-order X25519 slots skipped, ML-KEM decaps + AEAD open); first authenticating wrap
+    yields CK; otherwise fails closed ("recipient private key does not match this envelope").
+  - Signatures are now allowed in recipient and multi-recipient modes (same hybrid/legacy
+    trailers, same expected-signer rules); seed mode still refuses the signed flag. Because the
+    header is in the chunk AAD, signatures cover the header and all slots.
+  - Library (src/sigil2.h/.c): SG2_MODE_MULTI, SG2_MULTI_* constants/macros, sg2_options adds
+    `recipients` (contiguous array) and `recipient_count`; seal multi branch, open multi branch.
+  - CLI (src/main.c): `seal` accepts repeated `--pub` (max 16; error "too many --pub recipients
+    (max 16)"); one --pub keeps mode 0x02 (64 rnd bytes), 2+ use mode 0x03 (32+64n rnd bytes).
+    Recipient array calloc'd, wiped and freed; open stays one `--key` tried against all slots.
+    Help text updated.
+  - Tests: tests/test_sigil2.c new test_multi() +43 checks -> 284 passed (both recipients open,
+    third/wrong/non-recipient key failed, no-key, determinism/freshness, reversed recipient order,
+    1 MiB multi-chunk, count 0 and 17, tamper epk/kemct/wrapped-key in slots A and B, tampered
+    chunk tag, trailing byte, truncation, option validation for NULL/zero/17 recipients, short
+    randomness, ML-DSA seed without Ed25519 seed, count-1 envelope, legacy and hybrid signed multi,
+    no/wrong expected signer, tampered trailer, unsigned with expected signer). CLI
+    tests/test_v2_cli.sh multi section: header 415302010300, size formula, count byte, alice/bob
+    open, carol rejected with no output, unsigned with expected signer rejected, 3 recipients
+    incl. encrypted key, signed multi header 415302010301 + size with trailer, missing/wrong
+    signer rejected, 17 recipients rejected (no output), plus `expect_usage` for `--pub` missing
+    value and bogus option.
+  - Docs: CRYPTO (v0.9 heading, table 284, §5.1 mode list, new §5.3.1 spec, §5.5 heading,
+    fail-closed, limits, CLI summary 0.9.0, known-limits bullet), SPEC (v0.9.0, mode list,
+    multi-recipient bullet, signature heading, CLI, limits), README (v0.9 bullets/example/notes,
+    test table 284), ROADMAP M16, this checkpoint.
+  - Honest status: new and unaudited; 1168 bytes overhead per recipient, open work grows linearly
+    with recipient count (max 16 tries), recipient count visible, recipient public keys not stored,
+    all recipients share one content key (each slot has its own X25519 + ML-KEM-768 exchange).
+- VERSION 0.9.0 (Makefile, src/main.c, tests, README, CRYPTO, SPEC).
+- Verification (2026-12-27 07:04-07:08 +06): clean release build warning-free, atlas-sigil/gui
+  0.9.0; `make test` ALL PASS (sigil2 284, fuzz 312, mldsa65 67 incl. 17 ACVP, mlkem768 17
+  incl. 7 ACVP, curve 97, all primitive/CLI/legacy/v2 CLI/GUI); `make sanitize` ALL PASS
+  (0 sanitizer diagnostics, GUI skipped as before); release rebuilt warning-free; smoke:
+  keygen x2, seal --pub A --pub B, open with B, cmp ok; sh tests/test_v2_cli.sh passed.
+- Time at M16 completion: 2026-12-27 07:07 +06.
+
 ## Next exact step
-M11–M15 are complete and committed. Automation expires 09:23 +06; keep NIGHT_DONE absent and
-never push. Candidate next additive improvements (pick by value/risk):
-(1) constant-time/audit review notes for the hybrid verify and key-unwrap paths (extra compiler
-warnings, adversarial tests for edge cases); (2) extract a reusable deterministic/hedged signing
-helper shared by seal/sign and a small signature-suite registry; (3) multi-recipient envelope
-mode (new mode id); (4) update docs/NIGHT_REPORT.md with M11–M15.
+M0–M16 are complete (v0.9.0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE
+absent and never push. Candidate next additive improvements (pick by value/risk):
+(1) audit/hardening review notes for the hybrid verify, key-unwrap and multi-slot paths (extra
+static analysis, adversarial edge tests); (2) update docs/NIGHT_REPORT.md with M11–M16;
+(3) expose a clearer CLI error when a recipient count mismatch/truncated multi header occurs;
+(4) add per-recipient labels or a recipients listing subcommand (only if it adds real value).

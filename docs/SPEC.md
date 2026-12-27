@@ -1,9 +1,9 @@
 # ATLAS-Sigil working specification
 
 **Status:** working specification for the legacy v0/v0.1 text format **and**
-the additive v2 "Constellation" envelope (format `0x02`). Version 0.8.0 ships
+the additive v2 "Constellation" envelope (format `0x02`). Version 0.9.0 ships
 from-scratch primitives, the v2 CLI commands with hybrid Ed25519 + ML-DSA-65
-signatures, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
+signatures and multi-recipient envelopes, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
 `0x00` envelopes remain decryptable. Experimental and unreviewed — not for
 real secrets. The complete v2 cryptographic specification, vector provenance
 and CLI details live in [CRYPTO.md](CRYPTO.md).
@@ -323,7 +323,8 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   Ed25519, ML-KEM-768 and ML-DSA-65. No external crypto library is linked into
   the engine.
 - **Header:** 14-byte fixed header: magic `"AS"`, version `0x02`, suite
-  `0x01`, mode (`0x01` seed / `0x02` recipient), flags (bit 0 = signed),
+  `0x01`, mode (`0x01` seed / `0x02` recipient / `0x03` multi-recipient),
+  flags (bit 0 = signed),
   `LE32` chunk size (must be `1048576`), `LE32` reserved (must be `0`).
   Unknown versions, suites, modes, flags or sizes are rejected.
 - **Seed/passphrase mode (header 46 bytes):** passphrase **16–256 bytes**
@@ -340,6 +341,20 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   are rejected. Per-message ephemeral keys give forward secrecy for the
   transport key exchange; breaking the envelope requires breaking both
   X25519 and ML-KEM-768.
+- **Multi-recipient mode (header 18 + 1168·n bytes, 1–16 recipients):**
+  fixed header (mode `0x03`), `LE32` recipient count `n`, then `n` entries of
+  1168 bytes: `epk(32) || mlkem_ct(1088) || wrapped_ck(32) || tag(16)`.
+  A random 32-byte content key `CK` encrypts the chunk stream (same chunk
+  framing/AAD with the full header). Let `A` be the complete header with all
+  `wrapped_ck`/`tag` fields zeroed; per slot `i`,
+  `kek || nonce = HKDF-SHA512(salt = A, IKM = ss_x25519_i || ss_mlkem_i,
+  info = "ATLAS-SIGIL-V2 multi-wrap", L = 56)` and
+  `(wrapped_ck, tag) = XChaCha20-Poly1305.Seal(kek, nonce, AAD = A, CK)`.
+  On open, the recipient private key is tried against each slot in order
+  (ML-KEM implicit rejection and the wrapped-key tag fail closed); the first
+  slot that authenticates yields `CK`. Because chunk AAD is the full header,
+  any tamper in any slot fails for every recipient. Recipient public keys are
+  not stored; the recipient count is visible. Signatures are allowed.
 - **Chunked AEAD:** plaintext is split into 1 MiB chunks. Each record is
   `LE32(ct_len) || ciphertext || tag(16)`. `ct_len < 1048576` marks the
   final record, so exact multiples of 1 MiB end with an extra empty final
@@ -347,7 +362,7 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   bytes || `LE32(chunk_index)`. AAD = full header || `LE64(chunk_index)` ||
   final flag. Reordering, duplication, truncation, extension and any tamper
   fail closed.
-- **Optional sender signature (recipient mode only):** hybrid Ed25519 +
+- **Optional sender signature (recipient and multi-recipient modes):** hybrid Ed25519 +
   ML-DSA-65 trailer (5363 bytes: `"ASG2" || version(2) || alg(2) ||
   ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)`) by default;
   legacy 102-byte Ed25519-only trailers
@@ -399,7 +414,7 @@ sections 1–5. Full byte-level details and test-vector provenance are in
 atlas-sigil keygen --out PRIVATE --pub PUBLIC [--passphrase-file FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]]
 atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS --out ENCRYPTED [--key-passphrase-file OLDPASS] [--argon2-mem KiB --argon2-time N --argon2-lanes N]
 atlas-sigil seal --seed-file PASSFILE --in FILE --out FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]
-atlas-sigil seal --pub PUBLIC [--sign-key PRIVATE [--key-passphrase-file FILE]] --in FILE --out FILE
+atlas-sigil seal --pub PUBLIC [--pub PUBLIC ...] [--sign-key PRIVATE [--key-passphrase-file FILE]] --in FILE --out FILE
 atlas-sigil open --seed-file PASSFILE --in FILE --out FILE
 atlas-sigil open --key PRIVATE [--key-passphrase-file FILE] [--pub SIGNER [--allow-legacy-signature]] --in FILE --out FILE
 atlas-sigil sign --key PRIVATE [--key-passphrase-file FILE] --in FILE --out SIG
@@ -411,9 +426,12 @@ atlas-sigil bench
 `--in` and `--out` default to stdin/stdout. `open` stages plaintext in a
 temporary file (or an unlinked temporary for stdout) and releases it only
 after every chunk and the optional signature verify; an existing output file
-is preserved on failure. `--sign-key` requires `--pub`; `--argon2-*`
-options apply only to `--seed-file` (or, on `keygen`, to `--passphrase-file`);
-signed envelopes require `--pub` when opened. With a v2 public identity,
+is preserved on failure. `--sign-key` requires `--pub`; `--pub` may be
+repeated up to 16 times (one uses recipient mode, two or more use
+multi-recipient mode; any listed recipient key opens; more than 16 is
+rejected before writing); `--argon2-*` options apply only to `--seed-file`
+(or, on `keygen`, to `--passphrase-file`); signed envelopes require
+`--pub` when opened. With a v2 public identity,
 legacy Ed25519-only trailers/signatures are refused unless
 `--allow-legacy-signature` is given. An encrypted `ASKE` private key is
 unlocked with `--key-passphrase-file FILE` on `seal --sign-key`, `open --key`
@@ -435,7 +453,10 @@ unless explicitly opted in. Encrypted `ASKE` private keys protect keys at rest
 only (unlocked keys and passphrases exist in process memory while a command
 runs), use default Argon2id cost on unlock, and cannot wrap legacy `ASK1`
 keys (`keywrap` converts/rekeys v2 keys only, atomically, in place allowed).
-The GUI still uses only the legacy v0.1 flow. Do not protect real secrets yet.
+Multi-recipient mode is new and unaudited: at most 16 recipients, header
+overhead 1168 bytes per recipient, open tries slots sequentially (linear in
+recipient count), and all recipients share one content key. The GUI still
+uses only the legacy v0.1 flow. Do not protect real secrets yet.
 
 ## 7. Guardrails
 

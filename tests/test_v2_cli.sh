@@ -266,6 +266,83 @@ fi
 cmp -s "$TMP/kg-pass" "$KEYPASS2" || fail "keygen modified passphrase file via --pub"
 [ ! -e "$TMP/kg-key" ] || fail "keygen left private key after rejected overwrite"
 
+# ---- multi-recipient envelopes (mode 3) ----
+"$BIN" keygen --out "$TMP/carol.key" --pub "$TMP/carol.pub" >/dev/null ||
+    fail "keygen carol"
+MSGLEN="$(fsize "$TMP/msg")"
+"$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/bob.pub" --in "$TMP/msg" \
+    --out "$TMP/multi.ct" || fail "seal multi-recipient"
+[ "$(hdr6 "$TMP/multi.ct")" = "415302010300" ] ||
+    fail "multi header: $(hdr6 "$TMP/multi.ct")"
+[ "$(od -An -tu1 -j14 -N1 "$TMP/multi.ct" | tr -d ' ')" = 2 ] ||
+    fail "multi recipient count field"
+[ "$(fsize "$TMP/multi.ct")" = "$((18 + 2 * 1168 + 4 + MSGLEN + 16))" ] ||
+    fail "multi envelope size: $(fsize "$TMP/multi.ct")"
+"$BIN" open --key "$TMP/alice.key" --in "$TMP/multi.ct" --out "$TMP/multi-alice.pt" ||
+    fail "open multi as alice"
+cmp -s "$TMP/msg" "$TMP/multi-alice.pt" || fail "multi alice roundtrip"
+"$BIN" open --key "$TMP/bob.key" --in "$TMP/multi.ct" --out "$TMP/multi-bob.pt" ||
+    fail "open multi as bob"
+cmp -s "$TMP/msg" "$TMP/multi-bob.pt" || fail "multi bob roundtrip"
+if "$BIN" open --key "$TMP/carol.key" --in "$TMP/multi.ct" \
+        --out "$TMP/multi-carol.pt" 2>/dev/null; then
+    fail "multi envelope opened by non-recipient"
+fi
+[ ! -e "$TMP/multi-carol.pt" ] || fail "non-recipient open left output"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" --in "$TMP/multi.ct" \
+        --out "$TMP/multi-expected.pt" 2>/dev/null; then
+    fail "unsigned multi envelope accepted expected signer"
+fi
+[ ! -e "$TMP/multi-expected.pt" ] || fail "unsigned multi expected-signer left output"
+
+# Three recipients, including an encrypted private key.
+"$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/encalice.pub" --pub "$TMP/carol.pub" \
+    --in "$TMP/msg" --out "$TMP/multi3.ct" || fail "seal 3-recipient"
+[ "$(od -An -tu1 -j14 -N1 "$TMP/multi3.ct" | tr -d ' ')" = 3 ] ||
+    fail "3-recipient count field"
+"$BIN" open --key "$TMP/carol.key" --in "$TMP/multi3.ct" --out "$TMP/multi3-carol.pt" ||
+    fail "open 3-recipient as carol"
+cmp -s "$TMP/msg" "$TMP/multi3-carol.pt" || fail "multi3 carol roundtrip"
+"$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$KEYPASS" \
+    --in "$TMP/multi3.ct" --out "$TMP/multi3-enc.pt" ||
+    fail "open 3-recipient with encrypted key"
+cmp -s "$TMP/msg" "$TMP/multi3-enc.pt" || fail "multi3 encrypted-key roundtrip"
+
+# Signed multi-recipient envelope with a hybrid signer.
+"$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/bob.pub" \
+    --sign-key "$TMP/signer.key" --in "$TMP/msg" --out "$TMP/multi-signed.ct" ||
+    fail "seal signed multi-recipient"
+[ "$(hdr6 "$TMP/multi-signed.ct")" = "415302010301" ] ||
+    fail "signed multi header: $(hdr6 "$TMP/multi-signed.ct")"
+[ "$(fsize "$TMP/multi-signed.ct")" = "$((18 + 2 * 1168 + 4 + MSGLEN + 16 + 5363))" ] ||
+    fail "signed multi envelope size: $(fsize "$TMP/multi-signed.ct")"
+"$BIN" open --key "$TMP/bob.key" --pub "$TMP/signer.pub" \
+    --in "$TMP/multi-signed.ct" --out "$TMP/multi-signed.pt" ||
+    fail "open signed multi as bob"
+cmp -s "$TMP/msg" "$TMP/multi-signed.pt" || fail "signed multi roundtrip"
+if "$BIN" open --key "$TMP/alice.key" --in "$TMP/multi-signed.ct" \
+        --out "$TMP/multi-nosigcheck.pt" 2>/dev/null; then
+    fail "signed multi opened without expected signer"
+fi
+[ ! -e "$TMP/multi-nosigcheck.pt" ] || fail "signed multi missing signer left output"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/enc.pub" \
+        --in "$TMP/multi-signed.ct" --out "$TMP/multi-wrongsigner.pt" 2>/dev/null; then
+    fail "signed multi accepted wrong signer"
+fi
+[ ! -e "$TMP/multi-wrongsigner.pt" ] || fail "signed multi wrong signer left output"
+
+# Recipient limit and malformed argument handling.
+if "$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+        --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+        --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+        --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+        --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+        --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+        --in "$TMP/msg" --out "$TMP/too-many.ct" >/dev/null 2>&1; then
+    fail "seal accepted 17 recipients"
+fi
+[ ! -e "$TMP/too-many.ct" ] || fail "too many recipients left output"
+
 # ---- seed mode: empty, small, exact chunk, multi-chunk ----
 for f in empty msg; do
     "$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \
@@ -593,6 +670,8 @@ expect_usage keywrap
 expect_usage keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS"
 expect_usage keywrap --key "$TMP/signer.key" --out "$TMP/u.key"
 expect_usage keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" --out "$TMP/u.key" --bogus 1
+expect_usage seal --pub "$TMP/alice.pub" --pub
+expect_usage seal --pub "$TMP/alice.pub" --pub "$TMP/bob.pub" --in "$TMP/msg" --out "$TMP/u.ct" --bogus 1
 expect_usage sign
 expect_usage verify
 expect_usage seal --seed-file "$PASS" --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct"

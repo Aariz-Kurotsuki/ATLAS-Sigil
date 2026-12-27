@@ -146,3 +146,14 @@ removed from the worktree, and M11/M12 below were added.)
   printing plaintext; `--key` may equal `--out` (in place); legacy `ASK1` input, `--out -`
   and outputs equal to passphrase files refused; `keygen` also refuses to overwrite its
   passphrase file. CLI tests and docs updated.
+- M16 (v0.9.0): multi-recipient envelopes — new wire mode `0x03` (header 18 + 1168·n
+  bytes, 1–16 slots: ephemeral X25519 key, ML-KEM-768 ciphertext, wrapped content key
+  + tag). A random content key encrypts the chunk stream; each slot derives
+  `kek||nonce = HKDF-SHA512(salt=zeroed-wrap header, IKM=ss_ec||ss_kem, info="ATLAS-SIGIL-V2 multi-wrap", L=56)`
+  and wraps the content key with XChaCha20-Poly1305 using the header as AAD. Open tries
+  one private key against every slot and stops at the first authenticating wrap; any
+  tamper in any slot fails for all recipients. Sender signatures are allowed in
+  recipient and multi-recipient modes; still refused in seed mode. CLI `seal` takes
+  repeated `--pub` (max 16, one keeps recipient mode, 2+ use multi). Library
+  `sg2_options.recipients/recipient_count`, 43 new library checks (284 total), new
+  CLI tests, docs updated.

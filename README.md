@@ -8,12 +8,12 @@ It ships as two front ends over the same C99 engine:
 
 - **ATLAS-Sigil CLI** (`atlas-sigil`) — legacy text encryption/decryption
   plus the v2 "Constellation" envelope: hybrid X25519 + ML-KEM-768 recipient
-  encryption, Argon2id passphrase mode, hybrid Ed25519 + ML-DSA-65 signatures,
-  hashing and benchmarks.
+  encryption, Argon2id passphrase mode, multi-recipient envelopes, hybrid
+  Ed25519 + ML-DSA-65 signatures, hashing and benchmarks.
 - **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
   the legacy v0.1 text format (unchanged in v0.4).
 
-> **Stage: v0.7 experimental (unreviewed, not audited).** The v2 envelope is
+> **Stage: v0.9 experimental (unreviewed, not audited).** The v2 envelope is
 > implemented end-to-end from standard primitives written from scratch and
 > checked against published vectors, but the composition itself has no external
 > review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
@@ -29,7 +29,7 @@ scratch. The engine and CLI need only C99, libc and POSIX; the optional desktop
 front end uses the native GTK3 already present on the ATLAS desktop — no
 Electron, WebEngine, OpenSSL or bundled runtime.
 
-## What is in v0.5
+## What is in v0.9
 
 Implemented from scratch in `src/`, with tests in `tests/`:
 
@@ -43,13 +43,18 @@ Implemented from scratch in `src/`, with tests in `tests/`:
 | X25519, Ed25519 | `curve25519.c` | 97 |
 | ML-KEM-768 (FIPS 203) | `mlkem.c` | 17 incl. 7 official ACVP vectors |
 | ML-DSA-65 (FIPS 204) | `mldsa.c` | 67 incl. 17 official ACVP vectors |
-| v2 "Constellation" envelope | `sigil2.c` | 197 library + fuzz + CLI script |
+| v2 "Constellation" envelope | `sigil2.c` | 284 library + fuzz + CLI script |
 
 The **v2 envelope (format `0x02`)** provides:
 
 - **Recipient mode:** per-message ephemeral X25519 + ML-KEM-768 encapsulation,
   combined through HKDF-SHA512 with the full header bound as salt and AAD.
   Recovering the key requires breaking both X25519 and ML-KEM-768.
+- **Multi-recipient mode (1–16 recipients):** one envelope addressed to
+  several identities. A random content key encrypts the stream; each slot
+  wraps it under its own ephemeral X25519 + ML-KEM-768 exchange, with the
+  whole header bound through HKDF salt and AEAD AAD. Any listed recipient
+  private key opens it, and tampering with any slot fails for everyone.
 - **Passphrase mode:** Argon2id (16-byte random salt, default 64 MiB / t=3 /
   p=1, accepted range 8–256 MiB) with passphrases of 16–256 bytes.
 - **Streaming AEAD:** 1 MiB XChaCha20-Poly1305 chunks with counter/final-flag
@@ -109,6 +114,10 @@ atlas-sigil keygen --out alice.key --pub alice.pub
 atlas-sigil seal --pub alice.pub --sign-key sender.key --in note.txt --out note.sigil2
 atlas-sigil open --key alice.key --pub sender.pub --in note.sigil2 --out note.txt
 
+# Multi-recipient mode: any listed recipient can open the same envelope.
+atlas-sigil seal --pub alice.pub --pub bob.pub --in note.txt --out team.sigil2
+atlas-sigil open --key bob.key --in team.sigil2 --out note.txt
+
 # Passphrase mode (file must hold 16-256 bytes; one trailing newline ignored).
 atlas-sigil seal --seed-file passphrase.txt --in note.txt --out note.pass.sigil2
 atlas-sigil open --seed-file passphrase.txt --in note.pass.sigil2 --out note.txt
@@ -132,7 +141,9 @@ atlas-sigil keywrap --key sender.enc.key --key-passphrase-file keypass.txt \
 
 - `--in` / `--out` default to stdin/stdout; `-` means the same.
 - `seal` takes exactly one of `--seed-file` (passphrase/Argon2id mode) or
-  `--pub` (recipient mode). `--sign-key` is only valid in recipient mode.
+  one or more `--pub` options (one = recipient mode, two or more =
+  multi-recipient mode, up to 16; any listed recipient key opens).
+  `--sign-key` is valid in recipient and multi-recipient modes.
   `--argon2-mem KiB`, `--argon2-time N` and `--argon2-lanes N` tune seed
   mode only (defaults: 65536 KiB, 3, 1; limits: 8192–262144 KiB, 1–64, 1–16).
   `keygen --passphrase-file` accepts the same `--argon2-*` tunings for the
@@ -146,7 +157,8 @@ atlas-sigil keywrap --key sender.enc.key --key-passphrase-file keypass.txt \
   Argon2id salt/params, atomic write; `--key` may equal `--out`; legacy
   `ASK1` keys and `--out -` are refused; outputs never overwrite passphrase
   files).
-- `open` stages plaintext and releases it only after every chunk verifies.
+- `open` stages plaintext and releases it only after every chunk verifies;
+  for multi-recipient envelopes the one `--key` is tried against every slot.
   A signed envelope requires `--pub SIGNER`; an unsigned envelope rejects
   `--pub`. A v2 public identity requires a hybrid trailer/signature; legacy
   Ed25519-only ones need `--allow-legacy-signature` (with a warning). Wrong
@@ -227,7 +239,7 @@ security; do not protect real secrets with this release.
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version` (`0.8.0`), `present`,
+  [--json]`: `node`, `contract` (1), `version` (`0.9.0`), `present`,
   `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
   `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.

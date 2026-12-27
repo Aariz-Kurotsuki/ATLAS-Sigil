@@ -23,6 +23,7 @@
 
 static const char HKDF_INFO_SEED[] = "ATLAS-SIGIL-V2 seed";
 static const char HKDF_INFO_RECIP[] = "ATLAS-SIGIL-V2 recipient";
+static const char HKDF_INFO_MULTI[] = "ATLAS-SIGIL-V2 multi-wrap";
 static const uint8_t CHUNK_NONCE_PREFIX[16] = {
     'A','T','L','A','S','-','V','2','-','C','H','U','N','K','!','!'
 };
@@ -263,6 +264,55 @@ static int valid_argon_params(uint64_t m_kib, uint32_t t, uint32_t p) {
     if (m_kib < SG2_ARGON_M_MIN_KIB || m_kib > SG2_ARGON_M_MAX_KIB) return 0;
     if (m_kib < 8u * (uint64_t)p) return 0;
     return 1;
+}
+
+/* --- multi-recipient content-key wrapping ------------------------------- */
+
+/* Derive the per-recipient key-encryption key and AEAD nonce (56-byte HKDF
+ * output: key || nonce) from the recipient's mixed KEM secrets and the header
+ * with every wrapped_ck/tag field zeroed. */
+static int multi_derive(uint8_t kek[32], uint8_t nonce[24],
+                        const uint8_t *aad, size_t aadlen,
+                        const uint8_t ss_ec[32], const uint8_t ss_kem[32]) {
+    uint8_t ikm[64], okm[56];
+    int r;
+    memcpy(ikm, ss_ec, 32);
+    memcpy(ikm + 32, ss_kem, 32);
+    r = sg_hkdf_sha512(aad, aadlen, ikm, sizeof ikm,
+                       HKDF_INFO_MULTI, sizeof(HKDF_INFO_MULTI) - 1u,
+                       okm, sizeof okm);
+    wipe(ikm, sizeof ikm);
+    if (r != 0) { wipe(okm, sizeof okm); return -1; }
+    memcpy(kek, okm, 32);
+    memcpy(nonce, okm + 32, 24);
+    wipe(okm, sizeof okm);
+    return 0;
+}
+
+static int multi_wrap_ck(uint8_t wrap[SG2_MULTI_WRAP_SIZE], const uint8_t ck[32],
+                         const uint8_t *aad, size_t aadlen,
+                         const uint8_t ss_ec[32], const uint8_t ss_kem[32]) {
+    uint8_t kek[32], nonce[24];
+    int r;
+    if (multi_derive(kek, nonce, aad, aadlen, ss_ec, ss_kem) != 0) return -1;
+    r = sg_xchacha20_poly1305_seal(kek, nonce, aad, aadlen, ck, 32, wrap,
+                                   wrap + 32);
+    wipe(kek, sizeof kek);
+    wipe(nonce, sizeof nonce);
+    return r;
+}
+
+static int multi_unwrap_ck(uint8_t ck[32], const uint8_t wrap[SG2_MULTI_WRAP_SIZE],
+                           const uint8_t *aad, size_t aadlen,
+                           const uint8_t ss_ec[32], const uint8_t ss_kem[32]) {
+    uint8_t kek[32], nonce[24];
+    int r;
+    if (multi_derive(kek, nonce, aad, aadlen, ss_ec, ss_kem) != 0) return -1;
+    r = sg_xchacha20_poly1305_open(kek, nonce, aad, aadlen, wrap, 32, wrap + 32, ck);
+    wipe(kek, sizeof kek);
+    wipe(nonce, sizeof nonce);
+    if (r != 0) { wipe(ck, 32); return -1; }
+    return 0;
 }
 
 /* --- encrypted private key files ("ASKE") -------------------------------- */
@@ -519,7 +569,8 @@ static int verify_hybrid_digest(const uint8_t ed_pub[32],
 int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
                 const uint8_t *random, size_t random_len,
                 char *err_out, size_t err_n) {
-    uint8_t hdr[SG2_RECIPIENT_HDR_SIZE];
+    uint8_t hdr[SG2_MAX_HDR_SIZE];
+    uint8_t aad[SG2_MAX_HDR_SIZE + 9u];
     size_t hdrlen;
     uint8_t key[32], master[32], ikm[64], ss_ec[32], ss_kem[32];
     uint8_t eph[32], mlm[32];
@@ -545,7 +596,7 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
     if (opt->mode == SG2_MODE_SEED) {
         uint64_t m;
         if (opt->sign_seed || opt->sign_mldsa_seed || opt->sign_mldsa_rnd) {
-            set_err(err_out, err_n, "signing requires recipient mode");
+            set_err(err_out, err_n, "signing requires recipient or multi-recipient mode");
             return -1;
         }
         if (!opt->passphrase ||
@@ -624,6 +675,75 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
         wipe(ss_ec, sizeof ss_ec);
         wipe(ss_kem, sizeof ss_kem);
         wipe(ikm, sizeof ikm);
+    } else if (opt->mode == SG2_MODE_MULTI) {
+        size_t n = opt->recipient_count, i;
+        if (!opt->recipients || n < 1u || n > SG2_MULTI_MAX_RECIPIENTS) {
+            set_err(err_out, err_n, "multi-recipient mode requires 1-16 recipient public keys");
+            return -1;
+        }
+        if (random_len < 32u + 64u * n) {
+            set_err(err_out, err_n, "internal error: random too short");
+            return -1;
+        }
+        if (opt->sign_mldsa_seed && !opt->sign_seed) {
+            set_err(err_out, err_n, "hybrid signing requires both Ed25519 and ML-DSA-65 keys");
+            return -1;
+        }
+        if (opt->sign_mldsa_rnd && !opt->sign_mldsa_seed) {
+            set_err(err_out, err_n, "ML-DSA-65 signing randomness requires hybrid signing");
+            return -1;
+        }
+        if (opt->sign_seed) flags |= SG2_FLAG_SIGNED;
+        make_fixed_header(hdr, SG2_MODE_MULTI, flags);
+        put_u32le(hdr + SG2_FIXED_HDR_SIZE, (uint32_t)n);
+        hdrlen = SG2_MULTI_HDR_SIZE(n);
+        /* Stage every ephemeral public key and ML-KEM ciphertext first so the
+         * wrapped-key AAD (all wrapped_ck/tag fields zeroed) is complete. */
+        for (i = 0; i < n; i++) {
+            const sg2_public_id *r = &opt->recipients[i];
+            size_t base = SG2_MULTI_PREFIX_SIZE + i * SG2_MULTI_ENTRY_SIZE;
+            const uint8_t *ri = random + 32u + 64u * i;
+            memcpy(eph, ri, 32);
+            memcpy(mlm, ri + 32, 32);
+            sg_x25519_base(hdr + base + SG2_MULTI_EPK_OFF, eph);
+            if (sg_mlkem768_encaps(hdr + base + SG2_MULTI_KEM_OFF, ss_kem,
+                                   r->mlkem_ek, mlm) != 0) {
+                set_err(err_out, err_n, "recipient ML-KEM key rejected");
+                goto cleanup;
+            }
+            wipe(ss_kem, sizeof ss_kem);
+            if (sg_x25519_shared(ss_ec, eph, r->x_pub) != 0) {
+                set_err(err_out, err_n, "recipient X25519 key rejected");
+                goto cleanup;
+            }
+            wipe(ss_ec, sizeof ss_ec);
+        }
+        wipe(eph, sizeof eph);
+        wipe(mlm, sizeof mlm);
+        memcpy(aad, hdr, hdrlen); /* wrapped_ck/tag fields are still zero */
+        memcpy(key, random, 32);  /* random content key for the chunk stream */
+        for (i = 0; i < n; i++) {
+            const sg2_public_id *r = &opt->recipients[i];
+            size_t base = SG2_MULTI_PREFIX_SIZE + i * SG2_MULTI_ENTRY_SIZE;
+            const uint8_t *ri = random + 32u + 64u * i;
+            memcpy(eph, ri, 32);
+            memcpy(mlm, ri + 32, 32);
+            if (sg_mlkem768_encaps(hdr + base + SG2_MULTI_KEM_OFF, ss_kem,
+                                   r->mlkem_ek, mlm) != 0 ||
+                sg_x25519_shared(ss_ec, eph, r->x_pub) != 0) {
+                set_err(err_out, err_n, "recipient public key rejected");
+                goto cleanup;
+            }
+            if (multi_wrap_ck(hdr + base + SG2_MULTI_WRAP_OFF, key, aad, hdrlen,
+                              ss_ec, ss_kem) != 0) {
+                set_err(err_out, err_n, "content key wrap failed");
+                goto cleanup;
+            }
+            wipe(ss_ec, sizeof ss_ec);
+            wipe(ss_kem, sizeof ss_kem);
+        }
+        wipe(eph, sizeof eph);
+        wipe(mlm, sizeof mlm);
     } else {
         set_err(err_out, err_n, "invalid mode");
         return -1;
@@ -644,7 +764,7 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
     for (idx = 0;; idx++) {
         size_t have = 0;
         int final;
-        uint8_t tag[SG2_TAG_SIZE], nonce[24], aad[SG2_RECIPIENT_HDR_SIZE + 9u];
+        uint8_t tag[SG2_TAG_SIZE], nonce[24];
         uint8_t reclen[4];
         size_t aadlen;
 
@@ -755,7 +875,8 @@ cleanup:
 
 int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
                 char *err_out, size_t err_n) {
-    uint8_t hdr[SG2_RECIPIENT_HDR_SIZE];
+    uint8_t hdr[SG2_MAX_HDR_SIZE];
+    uint8_t aad[SG2_MAX_HDR_SIZE + 9u];
     uint8_t fixed[SG2_FIXED_HDR_SIZE];
     size_t hdrlen;
     uint8_t key[32], master[32], ikm[64], ss_ec[32], ss_kem[32];
@@ -796,7 +917,8 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     }
     mode = fixed[4];
     flags = fixed[5];
-    if (mode != SG2_MODE_SEED && mode != SG2_MODE_RECIPIENT) {
+    if (mode != SG2_MODE_SEED && mode != SG2_MODE_RECIPIENT &&
+        mode != SG2_MODE_MULTI) {
         set_err(err_out, err_n, "unsupported v2 mode");
         return -1;
     }
@@ -809,7 +931,7 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
         return -1;
     }
     signed_env = (flags & SG2_FLAG_SIGNED) != 0u;
-    if (signed_env && mode != SG2_MODE_RECIPIENT) {
+    if (signed_env && mode == SG2_MODE_SEED) {
         set_err(err_out, err_n, "signed flag invalid in seed mode");
         return -1;
     }
@@ -867,7 +989,7 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
             goto cleanup;
         }
         wipe(master, sizeof master);
-    } else {
+    } else if (mode == SG2_MODE_RECIPIENT) {
         hdrlen = SG2_RECIPIENT_HDR_SIZE;
         if (read_full(in_fd, hdr + sizeof fixed, hdrlen - sizeof fixed) != 0) {
             set_err(err_out, err_n, "truncated v2 header");
@@ -896,6 +1018,61 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
         wipe(ss_ec, sizeof ss_ec);
         wipe(ss_kem, sizeof ss_kem);
         wipe(ikm, sizeof ikm);
+    } else {
+        uint32_t count;
+        size_t i;
+        int found = 0;
+        if (read_full(in_fd, hdr + sizeof fixed, 4u) != 0) {
+            set_err(err_out, err_n, "truncated v2 header");
+            return -1;
+        }
+        count = get_u32le(hdr + sizeof fixed);
+        if (count < 1u || count > SG2_MULTI_MAX_RECIPIENTS) {
+            set_err(err_out, err_n, "invalid multi-recipient count in header");
+            return -1;
+        }
+        hdrlen = SG2_MULTI_HDR_SIZE((size_t)count);
+        if (read_full(in_fd, hdr + SG2_MULTI_PREFIX_SIZE,
+                      hdrlen - SG2_MULTI_PREFIX_SIZE) != 0) {
+            set_err(err_out, err_n, "truncated v2 header");
+            return -1;
+        }
+        if (!opt->recipient_sk) {
+            set_err(err_out, err_n, "recipient private key required to open this envelope");
+            return -1;
+        }
+        /* Wrapped-key AAD: header with every wrapped_ck/tag field zeroed. */
+        memcpy(aad, hdr, hdrlen);
+        for (i = 0; i < (size_t)count; i++) {
+            size_t base = SG2_MULTI_PREFIX_SIZE + i * SG2_MULTI_ENTRY_SIZE;
+            memset(aad + base + SG2_MULTI_WRAP_OFF, 0, SG2_MULTI_WRAP_SIZE);
+        }
+        for (i = 0; i < (size_t)count; i++) {
+            size_t base = SG2_MULTI_PREFIX_SIZE + i * SG2_MULTI_ENTRY_SIZE;
+            uint8_t ck[32];
+            memset(ck, 0, sizeof ck);
+            if (sg_x25519_shared(ss_ec, opt->recipient_sk->x_secret,
+                                 hdr + base + SG2_MULTI_EPK_OFF) == 0 &&
+                sg_mlkem768_decaps(ss_kem, hdr + base + SG2_MULTI_KEM_OFF,
+                                   opt->recipient_sk->mlkem_dk) == 0 &&
+                multi_unwrap_ck(ck, hdr + base + SG2_MULTI_WRAP_OFF,
+                                aad, hdrlen, ss_ec, ss_kem) == 0) {
+                memcpy(key, ck, sizeof ck);
+                found = 1;
+                wipe(ck, sizeof ck);
+                wipe(ss_ec, sizeof ss_ec);
+                wipe(ss_kem, sizeof ss_kem);
+                break;
+            }
+            wipe(ck, sizeof ck);
+            wipe(ss_ec, sizeof ss_ec);
+            wipe(ss_kem, sizeof ss_kem);
+        }
+        if (!found) {
+            set_err(err_out, err_n,
+                    "recipient private key does not match this envelope");
+            return -1;
+        }
     }
 
     if ((opt->expected_signer || opt->expected_hybrid_signer) && !signed_env) {
@@ -914,7 +1091,7 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     for (idx = 0;; idx++) {
         uint32_t ct_len;
         int final;
-        uint8_t nonce[24], aad[SG2_RECIPIENT_HDR_SIZE + 9u];
+        uint8_t nonce[24];
         size_t aadlen;
 
         if (idx > 0xffffffffULL) {

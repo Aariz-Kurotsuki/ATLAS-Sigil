@@ -17,7 +17,7 @@
  * multiple of 1 MiB get an extra empty final record).  Any reordering,
  * truncation, extension or header edit fails closed.
  *
- * Optional sender authentication (recipient mode only).  Two trailers exist:
+ * Optional sender authentication (recipient and multi-recipient modes).  Two trailers exist:
  *   legacy Ed25519-only (102 bytes):
  *     "ASG2" || version(1) || alg(1) || ed_pub(32) || ed_sig(64)
  *   hybrid Ed25519 + ML-DSA-65 (5363 bytes, written by default):
@@ -45,6 +45,7 @@
 #define SG2_SUITE_XCHACHA_POLY1305 0x01u
 #define SG2_MODE_SEED 0x01u
 #define SG2_MODE_RECIPIENT 0x02u
+#define SG2_MODE_MULTI 0x03u
 #define SG2_FLAG_SIGNED 0x01u
 
 #define SG2_CHUNK_SIZE (1024u * 1024u)
@@ -54,6 +55,30 @@
 #define SG2_FIXED_HDR_SIZE 14u
 #define SG2_SEED_HDR_SIZE (SG2_FIXED_HDR_SIZE + SG2_SALT_SIZE + 8u + 4u + 4u) /* 46 */
 #define SG2_RECIPIENT_HDR_SIZE (SG2_FIXED_HDR_SIZE + 32u + SG_MLKEM768_CT_BYTES) /* 1134 */
+
+/* Multi-recipient mode (mode 3), addresses up to SG2_MULTI_MAX_RECIPIENTS:
+ *   fixed(14) || count LE32 ||
+ *   count x [ epk(32) || mlkem_ct(1088) || wrapped_ck(32) || tag(16) ]
+ * A random 32-byte content key CK encrypts the chunk stream; each entry wraps
+ * CK with XChaCha20-Poly1305 under a key derived with HKDF-SHA512 from the
+ * recipient's X25519 shared secret || ML-KEM shared secret.  The HKDF salt and
+ * the AEAD AAD are the complete header with every wrapped_ck/tag field zeroed,
+ * so all recipient slots (count, order and KEM material) are bound to every
+ * wrapped key and to the stream.  The AEAD nonce is the last 24 bytes of the
+ * 56-byte HKDF output (key || nonce).  Opening tries each slot in order and
+ * accepts the first wrapped key that authenticates; wrong recipients fail
+ * closed.  Optional signatures use the same trailers as recipient mode.
+ * Header size = 18 + 1168 * count (max 18706 bytes for 16 recipients). */
+#define SG2_MULTI_MAX_RECIPIENTS 16u
+#define SG2_MULTI_PREFIX_SIZE (SG2_FIXED_HDR_SIZE + 4u) /* 18 */
+#define SG2_MULTI_EPK_OFF 0u
+#define SG2_MULTI_KEM_OFF 32u
+#define SG2_MULTI_WRAP_OFF (SG2_MULTI_KEM_OFF + SG_MLKEM768_CT_BYTES) /* 1120 */
+#define SG2_MULTI_WRAP_SIZE (32u + SG2_TAG_SIZE) /* 48 */
+#define SG2_MULTI_ENTRY_SIZE (SG2_MULTI_WRAP_OFF + SG2_MULTI_WRAP_SIZE) /* 1168 */
+#define SG2_MULTI_HDR_SIZE(n) (SG2_MULTI_PREFIX_SIZE + (size_t)(n) * SG2_MULTI_ENTRY_SIZE)
+#define SG2_MULTI_HEADER_MAX SG2_MULTI_HDR_SIZE(SG2_MULTI_MAX_RECIPIENTS) /* 18706 */
+#define SG2_MAX_HDR_SIZE SG2_MULTI_HEADER_MAX
 
 #define SG2_SIG_MAGIC0 'A'
 #define SG2_SIG_MAGIC1 'S'
@@ -152,7 +177,7 @@ typedef struct {
 } sg2_public_id;
 
 typedef struct {
-    int mode;                    /* SG2_MODE_SEED or SG2_MODE_RECIPIENT */
+    int mode;                    /* SG2_MODE_SEED, SG2_MODE_RECIPIENT or SG2_MODE_MULTI */
     /* seed mode */
     const uint8_t *passphrase;
     size_t passphrase_len;
@@ -161,8 +186,11 @@ typedef struct {
     uint32_t argon_p;
     /* recipient mode */
     const sg2_public_id *recipient;     /* seal */
-    const sg2_secret_id *recipient_sk;  /* open */
-    /* optional signatures (recipient mode only) */
+    const sg2_secret_id *recipient_sk;  /* open (also used by multi mode) */
+    /* multi-recipient mode (seal only; open still takes one recipient_sk) */
+    const sg2_public_id *recipients;    /* array of recipient_count ids */
+    size_t recipient_count;             /* 1..SG2_MULTI_MAX_RECIPIENTS */
+    /* optional signatures (recipient and multi-recipient modes) */
     const uint8_t *sign_seed;           /* seal: 32-byte Ed25519 seed, or NULL */
     const uint8_t *sign_mldsa_seed;     /* seal: 32-byte ML-DSA-65 seed -> hybrid
                                            trailer; requires sign_seed.  NULL
@@ -222,8 +250,10 @@ int sg2_keyfile_unwrap(sg2_secret_id *sec, const uint8_t *in, size_t len,
                        char *err_out, size_t err_n);
 
 /* Streaming seal: read plaintext from in_fd until EOF, write one v2 envelope
- * to out_fd.  random must hold 16 bytes (seed mode: salt) or 64 bytes
- * (recipient mode: ephemeral X25519 secret || ML-KEM encaps randomness).
+ * to out_fd.  random must hold 16 bytes (seed mode: salt), 64 bytes
+ * (recipient mode: ephemeral X25519 secret || ML-KEM encaps randomness), or
+ * 32 + 64*recipient_count bytes (multi mode: content key followed by one
+ * ephemeral X25519 secret + ML-KEM encaps randomness pair per recipient).
  * The caller supplies CSPRNG output so tests can be deterministic.  Returns 0
  * on success, -1 on failure (error text via err_out if non-NULL). */
 int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,

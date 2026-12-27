@@ -957,6 +957,284 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
     free(ct); free(pt); free(ct2);
 }
 
+/* --- multi-recipient mode tests --- */
+static void test_multi(const sg2_secret_id *sec_a, const sg2_public_id *pub_a,
+                       const sg2_secret_id *sec_b, const sg2_public_id *pub_b) {
+    uint8_t rnd[32 + 64 * 2];
+    uint8_t idrnd[SG2_ID_RANDOM_SIZE];
+    uint8_t signer_pub[32], signer_sk[SG_MLDSA65_SK_BYTES];
+    static const uint8_t sign_seed[32] = {
+        0x51,0x52,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x5b,0x5c,0x5d,0x5e,0x5f,0x60,
+        0x61,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x6e,0x6f,0x70
+    };
+    static const uint8_t pq_seed[32] = {
+        0x71,0x72,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0x7b,0x7c,0x7d,0x7e,0x7f,0x80,
+        0x81,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,0x90
+    };
+    static const char msg[] = "multi-recipient constellation payload";
+    const size_t msglen = sizeof msg - 1;
+    sg2_secret_id sec_c;
+    sg2_public_id pub_c, signer_id;
+    sg2_public_id recips[2];
+    sg2_options opt, oopt;
+    uint8_t *ct = NULL, *pt = NULL, *ct2 = NULL, *bad = NULL;
+    size_t ctlen = 0, ptlen = 0, ct2len = 0, i;
+    char err[160];
+
+    for (i = 0; i < sizeof rnd; i++) rnd[i] = (uint8_t)(0x11 + i * 7);
+    for (i = 0; i < sizeof idrnd; i++) idrnd[i] = (uint8_t)(0x90 + i * 3);
+    memset(&sec_c, 0, sizeof sec_c);
+    memset(&pub_c, 0, sizeof pub_c);
+    if (sg2_id_generate(&sec_c, &pub_c, idrnd) != 0) {
+        check(0, "multi third identity keygen");
+        return;
+    }
+    sg_ed25519_public_key(signer_pub, sign_seed);
+    memset(&signer_id, 0, sizeof signer_id);
+    signer_id.has_mldsa = 1;
+    memcpy(signer_id.ed_pub, signer_pub, 32);
+    if (sg_mldsa65_keygen(signer_id.mldsa_pk, signer_sk, pq_seed) != 0) {
+        check(0, "multi signer ML-DSA keygen");
+        return;
+    }
+    memset(signer_sk, 0, sizeof signer_sk);
+
+    recips[0] = *pub_a;
+    recips[1] = *pub_b;
+    sg2_options_init(&opt);
+    opt.mode = SG2_MODE_MULTI;
+    opt.recipients = recips;
+    opt.recipient_count = 2;
+    oopt = opt;
+    oopt.recipients = NULL;
+    oopt.recipient_count = 0;
+    oopt.recipient_sk = sec_a;
+
+    /* Basic unsigned roundtrip to either recipient. */
+    check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd, sizeof rnd,
+                   &ct, &ctlen, err, sizeof err) == 0, "multi seal");
+    check(ctlen == SG2_MULTI_HDR_SIZE(2) + 4 + msglen + SG2_TAG_SIZE,
+          "multi envelope size");
+    check(ct && ct[4] == SG2_MODE_MULTI && ct[5] == 0, "multi header mode/flags");
+    check(ct && ct[14] == 2 && ct[15] == 0 && ct[16] == 0 && ct[17] == 0,
+          "multi header recipient count LE32");
+    check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+          ptlen == msglen && memcmp(pt, msg, ptlen) == 0, "multi open recipient A");
+    free(pt); pt = NULL;
+    oopt.recipient_sk = sec_b;
+    check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+          ptlen == msglen && memcmp(pt, msg, ptlen) == 0, "multi open recipient B");
+    free(pt); pt = NULL;
+    oopt.recipient_sk = &sec_c;
+    check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+          "multi wrong recipient rejected");
+    oopt.recipient_sk = NULL;
+    check(open_buf(ct, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+          "multi open without key rejected");
+    oopt.recipient_sk = sec_a;
+
+    /* Determinism with fixed randomness and change with fresh randomness. */
+    check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd, sizeof rnd,
+                   &ct2, &ct2len, err, sizeof err) == 0 &&
+          ct2len == ctlen && memcmp(ct2, ct, ctlen) == 0, "multi deterministic seal");
+    free(ct2); ct2 = NULL;
+    {
+        uint8_t rnd2[32 + 64 * 2];
+        memcpy(rnd2, rnd, sizeof rnd2);
+        rnd2[0] ^= 0x01; /* different content key */
+        check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd2, sizeof rnd2,
+                       &ct2, &ct2len, err, sizeof err) == 0 &&
+              !(ct2len == ctlen && memcmp(ct2, ct, ctlen) == 0),
+              "multi fresh randomness changes envelope");
+        check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+              ptlen == msglen && memcmp(pt, msg, ptlen) == 0,
+              "multi open fresh-random envelope");
+        free(pt); pt = NULL;
+        free(ct2); ct2 = NULL;
+    }
+
+    /* Reversed recipient order still opens for both and changes the header. */
+    {
+        sg2_public_id rev[2];
+        rev[0] = *pub_b; rev[1] = *pub_a;
+        opt.recipients = rev;
+        check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd, sizeof rnd,
+                       &ct2, &ct2len, err, sizeof err) == 0, "multi seal reversed order");
+        opt.recipients = recips;
+        check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+              ptlen == msglen && memcmp(pt, msg, ptlen) == 0,
+              "multi reversed order opens for A");
+        free(pt); pt = NULL;
+        oopt.recipient_sk = sec_b;
+        check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+              ptlen == msglen && memcmp(pt, msg, ptlen) == 0,
+              "multi reversed order opens for B");
+        free(pt); pt = NULL;
+        oopt.recipient_sk = sec_a;
+        free(ct2); ct2 = NULL;
+    }
+
+    /* Multi-chunk payload across the 1 MiB boundary. */
+    {
+        uint8_t *data = malloc(CH + 5);
+        if (!data) { check(0, "multi malloc"); }
+        else {
+            fill_pattern(data, CH + 5, 77);
+            check(seal_buf(data, CH + 5, &opt, rnd, sizeof rnd,
+                           &ct2, &ct2len, err, sizeof err) == 0, "multi seal multi-chunk");
+            oopt.recipient_sk = sec_b;
+            check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+                  ptlen == CH + 5 && memcmp(pt, data, CH + 5) == 0,
+                  "multi open multi-chunk recipient B");
+            free(pt); pt = NULL;
+            free(ct2); ct2 = NULL;
+            oopt.recipient_sk = sec_a;
+            free(data);
+        }
+    }
+
+    /* Header / entry / ciphertext tamper and truncation fail closed. */
+    bad = malloc(ctlen + 1);
+    if (!bad) { check(0, "multi tamper malloc"); }
+    else {
+        memcpy(bad, ct, ctlen);
+        bad[14] = 0; bad[15] = 0; bad[16] = 0; bad[17] = 0; /* count 0 */
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi count 0 rejected");
+        memcpy(bad, ct, ctlen);
+        bad[14] = 17; bad[15] = 0; bad[16] = 0; bad[17] = 0; /* count 17 > max */
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi count over max rejected");
+        memcpy(bad, ct, ctlen);
+        bad[SG2_MULTI_PREFIX_SIZE + SG2_MULTI_EPK_OFF] ^= 0x01;
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi tampered recipient A epk rejected");
+        memcpy(bad, ct, ctlen);
+        bad[SG2_MULTI_PREFIX_SIZE + SG2_MULTI_KEM_OFF + 7] ^= 0x01;
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi tampered recipient A kemct rejected");
+        memcpy(bad, ct, ctlen);
+        bad[SG2_MULTI_PREFIX_SIZE + SG2_MULTI_WRAP_OFF + 3] ^= 0x01;
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi tampered recipient A wrapped key rejected");
+        memcpy(bad, ct, ctlen);
+        bad[SG2_MULTI_PREFIX_SIZE + SG2_MULTI_ENTRY_SIZE + SG2_MULTI_WRAP_OFF + 3] ^= 0x01;
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi tampered recipient B wrapped key rejected for A");
+        oopt.recipient_sk = sec_b;
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi tampered recipient B wrapped key rejected for B");
+        oopt.recipient_sk = sec_a;
+        memcpy(bad, ct, ctlen);
+        bad[ctlen - 1] ^= 0x01;
+        check(open_buf(bad, ctlen, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi tampered chunk tag rejected");
+        memcpy(bad, ct, ctlen);
+        bad[ctlen] = 0x00;
+        check(open_buf(bad, ctlen + 1, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi trailing byte rejected");
+        check(open_buf(ct, ctlen - 1, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi truncated envelope rejected");
+        check(open_buf(ct, ctlen - 2, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+              "multi short envelope rejected");
+        free(bad); bad = NULL;
+    }
+
+    /* Option validation. */
+    {
+        sg2_options badopt = opt;
+        badopt.recipients = NULL;
+        check(seal_buf((const uint8_t *)msg, msglen, &badopt, rnd, sizeof rnd,
+                       &ct2, &ct2len, err, sizeof err) == -1 && ct2 == NULL,
+              "multi NULL recipients rejected");
+        badopt = opt; badopt.recipient_count = 0;
+        check(seal_buf((const uint8_t *)msg, msglen, &badopt, rnd, sizeof rnd,
+                       &ct2, &ct2len, err, sizeof err) == -1 && ct2 == NULL,
+              "multi zero recipients rejected");
+        badopt = opt; badopt.recipient_count = SG2_MULTI_MAX_RECIPIENTS + 1u;
+        check(seal_buf((const uint8_t *)msg, msglen, &badopt, rnd, sizeof rnd,
+                       &ct2, &ct2len, err, sizeof err) == -1 && ct2 == NULL,
+              "multi too many recipients rejected");
+        check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd, sizeof rnd - 1,
+                       &ct2, &ct2len, err, sizeof err) == -1 && ct2 == NULL,
+              "multi short randomness rejected");
+        badopt = opt; badopt.sign_mldsa_seed = pq_seed;
+        check(seal_buf((const uint8_t *)msg, msglen, &badopt, rnd, sizeof rnd,
+                       &ct2, &ct2len, err, sizeof err) == -1 && ct2 == NULL,
+              "multi ML-DSA seed without Ed25519 seed rejected");
+        badopt = opt; badopt.sign_seed = sign_seed;
+        check(seal_buf((const uint8_t *)msg, msglen, &badopt, rnd, sizeof rnd,
+                       &ct2, &ct2len, err, sizeof err) == 0, "multi legacy Ed25519 signed seal");
+        free(ct2); ct2 = NULL;
+    }
+
+    /* Single-recipient multi envelope is accepted, and optional hybrid sign. */
+    opt.recipient_count = 1;
+    check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd, sizeof rnd,
+                   &ct2, &ct2len, err, sizeof err) == 0 &&
+          ct2[4] == SG2_MODE_MULTI && ct2[5] == 0,
+          "multi count 1 seal");
+    check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+          ptlen == msglen && memcmp(pt, msg, ptlen) == 0, "multi count 1 open");
+    free(pt); pt = NULL;
+    oopt.recipient_sk = sec_b;
+    check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+          "multi count 1 non-recipient rejected");
+    oopt.recipient_sk = sec_a;
+    free(ct2); ct2 = NULL;
+    opt.recipient_count = 2;
+
+    opt.sign_seed = sign_seed;
+    opt.sign_mldsa_seed = pq_seed;
+    oopt.expected_signer = signer_pub;
+    oopt.expected_hybrid_signer = &signer_id;
+    check(seal_buf((const uint8_t *)msg, msglen, &opt, rnd, sizeof rnd,
+                   &ct2, &ct2len, err, sizeof err) == 0 &&
+          ct2[4] == SG2_MODE_MULTI && ct2[5] == SG2_FLAG_SIGNED,
+          "multi signed seal");
+    check(ct2len == ctlen + SG2_SIG_TRAILER_SIZE, "multi signed envelope size");
+    check(open_buf(ct2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == 0 &&
+          ptlen == msglen && memcmp(pt, msg, ptlen) == 0,
+          "multi signed open with expected hybrid signer");
+    free(pt); pt = NULL;
+    {
+        sg2_options noexp = oopt;
+        noexp.expected_signer = NULL;
+        noexp.expected_hybrid_signer = NULL;
+        check(open_buf(ct2, ct2len, &noexp, &pt, &ptlen, err, sizeof err) == -1,
+              "multi signed open without expected signer rejected");
+        {
+            sg2_public_id other = signer_id;
+            other.ed_pub[0] ^= 0x01;
+            noexp.expected_hybrid_signer = &other;
+            noexp.expected_signer = other.ed_pub;
+            check(open_buf(ct2, ct2len, &noexp, &pt, &ptlen, err, sizeof err) == -1,
+                  "multi signed wrong expected signer rejected");
+        }
+    }
+    {
+        uint8_t *bad2 = malloc(ct2len);
+        if (bad2) {
+            memcpy(bad2, ct2, ct2len);
+            bad2[ct2len - 1] ^= 0x01;
+            check(open_buf(bad2, ct2len, &oopt, &pt, &ptlen, err, sizeof err) == -1,
+                  "multi signed tampered trailer rejected");
+            free(bad2);
+        }
+    }
+    /* Expected signer on an unsigned multi envelope is rejected. */
+    {
+        sg2_options uo = oopt;
+        uo.recipient_sk = sec_a;
+        check(open_buf(ct, ctlen, &uo, &pt, &ptlen, err, sizeof err) == -1,
+              "multi unsigned envelope refuses expected signer");
+    }
+
+    free(ct); ct = NULL;
+    free(pt); pt = NULL;
+    free(ct2); ct2 = NULL;
+}
+
 int main(void) {
     sg2_secret_id sec_a, sec_b;
     sg2_public_id pub_a, pub_b;
@@ -967,6 +1245,7 @@ int main(void) {
     test_keyfiles(&sec_a, &pub_a);
     test_seed_mode();
     test_recipient_mode(&sec_a, &pub_a, &sec_b);
+    test_multi(&sec_a, &pub_a, &sec_b, &pub_b);
 
     printf("sigil2 tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

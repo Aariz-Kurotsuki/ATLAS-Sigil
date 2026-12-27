@@ -1,4 +1,4 @@
-# ATLAS-Sigil cryptography reference (v0.7 / envelope v2)
+# ATLAS-Sigil cryptography reference (v0.9 / envelope v2)
 
 **Status: experimental, unreviewed, not audited.** Every primitive and the v2
 envelope are implemented from scratch in C99 and checked against published
@@ -37,7 +37,7 @@ not been independently reviewed.
 | X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (97) |
 | ML-KEM-768 | FIPS 203 | `src/mlkem.c` | `tests/test_mlkem.c` (17, incl. 7 ACVP) |
 | ML-DSA-65 | FIPS 204 | `src/mldsa.c` | `tests/test_mldsa.c` (67, incl. 17 ACVP) |
-| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (241) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
+| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (284) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
 
 Only C99, libc and POSIX are linked into the engine. No OpenSSL or other
 crypto library is used by `atlas-sigil`. Python/OpenSSL were used only as
@@ -95,7 +95,7 @@ This is a change-detector for our own format, **not** an external vector.
 | 0 | 2 | magic `"AS"` |
 | 2 | 1 | version `0x02` |
 | 3 | 1 | suite `0x01` |
-| 4 | 1 | mode: `0x01` seed, `0x02` recipient |
+| 4 | 1 | mode: `0x01` seed, `0x02` recipient, `0x03` multi-recipient |
 | 5 | 1 | flags: `0x01` signed, `0x00` otherwise |
 | 6 | 4 | chunk size `LE32`, must be `1048576` |
 | 10 | 4 | reserved `LE32`, must be `0` |
@@ -152,6 +152,65 @@ Open reverses this with the recipient's X25519 secret and ML-KEM decapsulation
 key; ML-KEM implicit rejection yields a wrong shared secret and AEAD failure.
 Ephemeral secrets and shared secrets are wiped after use.
 
+### 5.3.1 Multi-recipient mode header — 18 + 1168·count bytes
+
+One envelope can be addressed to `1 <= count <= 16` recipients. The header
+is variable length (18 bytes for count 1 up to 18706 bytes for count 16):
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 14 | fixed header (mode `0x03`, flags as usual) |
+| 14 | 4 | recipient count `n`, `LE32`, `1 <= n <= 16` |
+| 18 | 1168·n | recipient entries, each: `epk(32) || ct_kem(1088) || wrapped_ck(32) || tag(16)` |
+
+Entry layout (`SG2_MULTI_ENTRY_SIZE = 1168`):
+
+| Entry offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 32 | ephemeral X25519 public key `epk` |
+| 32 | 1088 | ML-KEM-768 ciphertext `ct_kem` |
+| 1120 | 32 | wrapped content key `CK` (XChaCha20-Poly1305) |
+| 1152 | 16 | Poly1305 tag for the wrapped `CK` |
+
+Seal:
+
+1. Caller supplies `32 + 64·n` CSPRNG bytes: a random 32-byte content key
+   `CK`, then one `ephemeral X25519 secret || ML-KEM encaps randomness m`
+   pair per recipient in slot order.
+2. For each slot `i`: `epk_i = X25519(eph_i, 9)`,
+   `(ct_kem_i, ss_kem_i) = ML-KEM-768.Encaps(recipient_i.mlkem_ek, m_i)`,
+   `ss_ec_i = X25519(eph_i, recipient_i.x_pub)`. Invalid ML-KEM keys and
+   all-zero X25519 secrets are rejected. Staging all slots first fixes the
+   full header before wrapping.
+3. Let `A` be the complete header with every `wrapped_ck`/`tag` field zeroed.
+   For each slot `i`:
+   `(kek_i || nonce_i) = HKDF-SHA512(salt = A, IKM = ss_ec_i || ss_kem_i,
+   info = "ATLAS-SIGIL-V2 multi-wrap", L = 56)`;
+   `(wrapped_ck_i, tag_i) = XChaCha20-Poly1305.Seal(kek_i, nonce_i,
+   AAD = A, plaintext = CK)`.
+4. The chunk stream in §5.4 is encrypted with `key = CK`, `AAD = full
+   header || LE64(idx) || final`, using the same chunk nonce layout.
+
+Open:
+
+1. Read the fixed header, count and `1168·n` entry bytes; reject invalid
+   count, flags or truncation.
+2. Build `A` (header with all wrapped/tag fields zeroed) and try slots in
+   order: `ss_ec = X25519(sk.x_secret, epk_i)` (low-order slots skipped),
+   `ss_kem = ML-KEM-768.Decaps(sk.mlkem_dk, ct_kem_i)`, derive
+   `kek_i || nonce_i` and attempt to open `wrapped_ck_i` with `AAD = A`.
+   The first slot whose tag authenticates yields `CK`; if none does, open
+   fails closed ("recipient private key does not match this envelope").
+3. Chunks are decrypted with `CK`; because the chunk AAD is the complete
+   header, any tamper in any slot (including slots belonging to other
+   recipients) invalidates decryption for every recipient.
+4. Optional sender signatures (§5.5) are allowed in multi-recipient mode and
+   cover the full header and all records exactly as in recipient mode.
+
+Recipient public keys are not stored in the header; each slot contains only an
+ephemeral X25519 public key and an ML-KEM ciphertext. The number of recipients
+is visible.
+
 ### 5.4 Chunked AEAD records
 
 The plaintext is processed in order with constant-size 1 MiB buffers. Each
@@ -196,7 +255,7 @@ ciphertext or tag fails the AEAD check or framing check. The per-chunk counter
 plus final flag keeps every nonce distinct within an envelope; fresh
 ephemeral/salt randomness keeps keys distinct across envelopes.
 
-### 5.5 Optional sender signature (recipient mode only)
+### 5.5 Optional sender signature (recipient and multi-recipient modes)
 
 If flags bit 0 is set, the envelope ends with a signature trailer in one of
 two layouts. Both sign the same digest:
@@ -262,7 +321,8 @@ Open rules:
   open rejects the request as inconsistent.
 - An unsigned envelope opened with an expected signer (either field) is
   rejected.
-- The signature flag is invalid in seed mode.
+- The signature flag is invalid in seed mode; it is allowed in recipient and
+  multi-recipient modes.
 - Any failure is detected before the CLI commits plaintext.
 
 Both signatures are always evaluated without short-circuit, so a hybrid
@@ -445,8 +505,10 @@ not audited.
   Argon2id working memory of `m` KiB (8–256 MiB) in seed mode only. Working
   memory is wiped before free.
 - Limits: 1 MiB chunks, 32-bit chunk counter, passphrase 16–256 bytes,
-  Argon2id bounds above. Header-declared Argon2 memory is capped at 256 MiB to
-  bound work from untrusted files.
+  Argon2id bounds above, 1–16 recipients in multi-recipient mode (header up
+  to 18706 bytes). Header-declared Argon2 memory is capped at 256 MiB to
+  bound work from untrusted files; multi-recipient open tries at most 16
+  X25519 + ML-KEM-768 slot derivations before failing.
 - Fail-closed cases include: short/oversized keys, wrong passphrase/recipient,
   bad header magic/version/suite/mode/flags/chunk size/reserved, invalid
   Argon2id parameters, non-canonical ML-KEM keys, low-order X25519 keys,
@@ -458,13 +520,15 @@ not audited.
   bounds, wrong key passphrase, tampered key header/ciphertext/tag, encrypted
   key used without `--key-passphrase-file`, `--key-passphrase-file` used with
   a plaintext key, keywrap on a legacy `ASK1` key, keywrap with wrong old
-  passphrase or bad output paths/parameters, signed envelope without expected
-  signer, unsigned envelope with expected signer, and I/O errors.
+  passphrase or bad output paths/parameters, multi-recipient count 0/over max,
+  multi-recipient tamper in any header slot, multi-recipient wrong key,
+  signed envelope without expected signer, unsigned envelope with expected
+  signer, and I/O errors.
 - The legacy `encrypt`/`decrypt` commands and their v0/v0.1 format are
   unchanged; v2 shares no wire format with them. `open` accepts only v2
   binary envelopes (use `decrypt` for legacy text).
 
-## 7. CLI summary (v0.8.0)
+## 7. CLI summary (v0.9.0)
 
 ```text
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
@@ -478,8 +542,8 @@ atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS
                  --out ENCRYPTED [--key-passphrase-file OLDPASS]
                  [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
 
-atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE
-                 [--key-passphrase-file FILE]])
+atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--pub PUBLIC ...]
+                 [--sign-key PRIVATE [--key-passphrase-file FILE]])
                  [--in FILE] [--out FILE]
                  [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
 atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER
@@ -509,12 +573,14 @@ atlas-sigil --help
   encrypted key (`--key-passphrase-file` unlocks the old key); `--key` and
   `--out` may be the same path, the write is atomic, legacy `ASK1` input is
   refused, and `--out` may not be `-` or a passphrase file.
-- `seal --pub` uses recipient mode; `--sign-key` adds a hybrid Ed25519 +
-  ML-DSA-65 trailer for v2 keys (a legacy v1 key produces an Ed25519-only
-  trailer with a note on stderr). `--key-passphrase-file` unlocks an encrypted
-  signing key.
-- `open --key` requires `--pub` for signed envelopes and rejects `--pub` on
-  unsigned ones. With a v2 public identity, a legacy Ed25519-only trailer is
+- `seal --pub` uses recipient mode; two or more `--pub` options use
+  multi-recipient mode (up to 16 recipients; any listed recipient private key
+  opens). `--sign-key` adds a hybrid Ed25519 + ML-DSA-65 trailer for v2 keys
+  (a legacy v1 key produces an Ed25519-only trailer with a note on stderr).
+  `--key-passphrase-file` unlocks an encrypted signing key.
+- `open --key` works for recipient and multi-recipient envelopes (one
+  private key is tried against every slot). It requires `--pub` for signed
+  envelopes and rejects `--pub` on unsigned ones. With a v2 public identity, a legacy Ed25519-only trailer is
   refused by default (downgrade protection); `--allow-legacy-signature`
   explicitly accepts it with a stderr warning. A v1 public identity only
   verifies legacy trailers. `--key-passphrase-file` unlocks an encrypted
@@ -560,6 +626,14 @@ atlas-sigil --help
   existing v2 key or change an encrypted key's passphrase (in place is
   allowed), but legacy `ASK1` keys cannot be wrapped and plaintext
   `ASK1`/`ASK2` keys remain supported for compatibility.
+- **Multi-recipient mode (v0.9) is new and unaudited.** It caps recipients at
+  16, adds 1168 bytes of header per recipient, and open tries slots
+  sequentially (cost grows linearly with recipient count). Recipient public
+  keys are not stored, but the recipient count is visible; all recipients
+  share one content key, so compromise of one recipient's key plus its wrapped
+  key does not reveal other recipients' secrets (each slot has its own
+  X25519 + ML-KEM-768 ephemeral exchange), though a future break of the chunk
+  AEAD would affect all recipients. Signatures cover the whole header.
 - **Downgrade protection is CLI/library policy, not a new wire version.** A
   v2 public identity refuses legacy Ed25519-only trailers and detached
   signatures by default; accepting them requires the explicit

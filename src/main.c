@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.8.0"
+#define SIGIL_VERSION "0.9.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -52,13 +52,16 @@ static void print_usage(FILE *out) {
             "      Encrypt an existing v2 private key, or change an encrypted key's\n"
             "      passphrase (--key-passphrase-file unlocks the old ASKE input).\n"
             "      Writes ASKE (2574 bytes); --key and --out may be the same path.\n"
-            "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE\n"
-            "                   [--key-passphrase-file FILE]]) [--in FILE] [--out FILE]\n"
+            "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--pub PUBLIC ...]\n"
+            "                   [--sign-key PRIVATE [--key-passphrase-file FILE]])\n"
+            "                   [--in FILE] [--out FILE]\n"
             "      Write a v2 binary envelope (passphrase/Argon2id or recipient/hybrid).\n"
-            "      --sign-key signs with hybrid Ed25519 + ML-DSA-65 (legacy v1 keys\n"
-            "      produce an Ed25519-only trailer); --key-passphrase-file unlocks an\n"
-            "      encrypted signing key.  Optional: --argon2-mem KiB (default 65536),\n"
-            "      --argon2-time N (3), --argon2-lanes N (1).\n"
+            "      One --pub uses recipient mode; two or more use multi-recipient mode\n"
+            "      (up to 16; any listed recipient can open).  --sign-key signs with\n"
+            "      hybrid Ed25519 + ML-DSA-65 (legacy v1 keys produce an Ed25519-only\n"
+            "      trailer); --key-passphrase-file unlocks an encrypted signing key.\n"
+            "      Optional: --argon2-mem KiB (default 65536), --argon2-time N (3),\n"
+            "      --argon2-lanes N (1).\n"
             "  atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER]\n"
             "                   [--key-passphrase-file FILE]\n"
             "                   [--allow-legacy-signature]) [--in FILE] [--out FILE]\n"
@@ -1125,7 +1128,9 @@ cleanup:
 
 /* ---- seal ---- */
 static int cmd_seal(int argc, char **argv) {
-    const char *seed_file = NULL, *pub_path = NULL, *sign_key = NULL;
+    const char *seed_file = NULL, *sign_key = NULL;
+    const char *pub_paths[SG2_MULTI_MAX_RECIPIENTS];
+    size_t n_pubs = 0;
     const char *key_pass_file = NULL;
     const char *in_path = NULL, *out_path = NULL;
     int have_m = 0, have_t = 0, have_p = 0;
@@ -1134,7 +1139,19 @@ static int cmd_seal(int argc, char **argv) {
         const char *arg = argv[i];
         const char **slot = NULL;
         if (strcmp(arg, "--seed-file") == 0) slot = &seed_file;
-        else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
+        else if (strcmp(arg, "--pub") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "atlas-sigil: --pub needs a value\n");
+                return 2;
+            }
+            if (n_pubs >= SG2_MULTI_MAX_RECIPIENTS) {
+                fprintf(stderr, "atlas-sigil: too many --pub recipients (max %u)\n",
+                        (unsigned)SG2_MULTI_MAX_RECIPIENTS);
+                return 2;
+            }
+            pub_paths[n_pubs++] = argv[++i];
+            continue;
+        }
         else if (strcmp(arg, "--sign-key") == 0) slot = &sign_key;
         else if (strcmp(arg, "--key-passphrase-file") == 0) slot = &key_pass_file;
         else if (strcmp(arg, "--in") == 0) slot = &in_path;
@@ -1164,7 +1181,7 @@ static int cmd_seal(int argc, char **argv) {
         }
         *slot = argv[++i];
     }
-    if ((seed_file != NULL) == (pub_path != NULL)) {
+    if ((seed_file != NULL) == (n_pubs != 0)) {
         fprintf(stderr, "atlas-sigil: seal needs exactly one of --seed-file or --pub\n");
         return 2;
     }
@@ -1176,7 +1193,7 @@ static int cmd_seal(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: --key-passphrase-file requires --sign-key\n");
         return 2;
     }
-    if (pub_path && (have_m || have_t || have_p)) {
+    if (n_pubs && (have_m || have_t || have_p)) {
         fprintf(stderr, "atlas-sigil: --argon2-* options only apply to --seed-file\n");
         return 2;
     }
@@ -1184,16 +1201,16 @@ static int cmd_seal(int argc, char **argv) {
     uint8_t pass[SG2_PASSPHRASE_MAX];
     size_t pass_len = 0;
     sg2_secret_id signer;
-    sg2_public_id recip;
+    sg2_public_id *recips = NULL;
     sg2_options opt;
-    uint8_t rnd[64], sign_rnd[SG_MLDSA65_RND_BYTES];
-    size_t rnd_len = 0;
+    uint8_t rnd[32 + 64 * SG2_MULTI_MAX_RECIPIENTS];
+    uint8_t sign_rnd[SG_MLDSA65_RND_BYTES];
+    size_t rnd_len = 0, k;
     int in_fd = -1, rc = 1;
     int have_out = 0;
     sigil_output out;
     char err[160];
     memset(&signer, 0, sizeof signer);
-    memset(&recip, 0, sizeof recip);
     memset(sign_rnd, 0, sizeof sign_rnd);
     sg2_options_init(&opt);
 
@@ -1207,9 +1224,25 @@ static int cmd_seal(int argc, char **argv) {
         if (have_p) opt.argon_p = p_val;
         rnd_len = SG2_SALT_SIZE;
     } else {
-        if (load_public_id("recipient public key", pub_path, &recip) != 0) goto cleanup;
-        opt.mode = SG2_MODE_RECIPIENT;
-        opt.recipient = &recip;
+        recips = calloc(n_pubs, sizeof *recips);
+        if (!recips) {
+            fprintf(stderr, "atlas-sigil: out of memory\n");
+            goto cleanup;
+        }
+        for (k = 0; k < n_pubs; k++) {
+            if (load_public_id("recipient public key", pub_paths[k], &recips[k]) != 0)
+                goto cleanup;
+        }
+        if (n_pubs == 1) {
+            opt.mode = SG2_MODE_RECIPIENT;
+            opt.recipient = &recips[0];
+            rnd_len = 64;
+        } else {
+            opt.mode = SG2_MODE_MULTI;
+            opt.recipients = recips;
+            opt.recipient_count = n_pubs;
+            rnd_len = 32u + 64u * n_pubs;
+        }
         if (sign_key) {
             if (load_secret_id("signing key", sign_key, key_pass_file, &signer) != 0) goto cleanup;
             opt.sign_seed = signer.ed_seed;
@@ -1224,7 +1257,6 @@ static int cmd_seal(int argc, char **argv) {
                 fprintf(stderr, "atlas-sigil: note: legacy signing key has no ML-DSA-65 key; writing an Ed25519-only signature trailer\n");
             }
         }
-        rnd_len = 64;
     }
     if (sigil_random_bytes(rnd, rnd_len) != 0) {
         fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
@@ -1245,6 +1277,10 @@ static int cmd_seal(int argc, char **argv) {
 cleanup:
     if (have_out) output_abort(&out);
     if (in_fd >= 0) input_close(in_fd);
+    if (recips) {
+        sigil_wipe(recips, n_pubs * sizeof *recips);
+        free(recips);
+    }
     sigil_wipe(pass, sizeof pass);
     sigil_wipe(&signer, sizeof signer);
     sigil_wipe(rnd, sizeof rnd);
