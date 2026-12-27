@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:07 +06
+Updated: 2026-12-27 07:12 +06
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
@@ -393,10 +393,25 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   keygen x2, seal --pub A --pub B, open with B, cmp ok; sh tests/test_v2_cli.sh passed.
 - Time at M16 completion: 2026-12-27 07:07 +06.
 
+## M16 follow-up (docs/hardening, 2026-12-27 07:10–07:12 +06)
+- `gcc -fanalyzer` and `clang --analyze` on modified `src/sigil2.c` and `src/main.c`: clean
+  (exit 0, no warnings); other sources not re-run at M16.
+- `docs/HARDENING.md` §6 addendum: v0.9.0 sanitizer/test re-check results and code-review notes
+  for the multi-recipient paths (buffer sizes, AAD construction, slot validation, wiping, early
+  exit, test coverage, explicit non-coverage).
+- `docs/NIGHT_REPORT.md` updated through M16 (header no longer implies a NIGHT_DONE marker
+  exists, M11–M16 milestone table, verification section, limits, repository state, next steps).
+- Committed locally as a docs follow-up; nothing pushed.
+
 ## Next exact step
-M0–M16 are complete (v0.9.0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE
-absent and never push. Candidate next additive improvements (pick by value/risk):
-(1) audit/hardening review notes for the hybrid verify, key-unwrap and multi-slot paths (extra
-static analysis, adversarial edge tests); (2) update docs/NIGHT_REPORT.md with M11–M16;
-(3) expose a clearer CLI error when a recipient count mismatch/truncated multi header occurs;
-(4) add per-recipient labels or a recipients listing subcommand (only if it adds real value).
+M0–M16 are complete (v0.9.0) and committed locally, plus the M16 docs/hardening follow-up.
+Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next additive
+improvements (pick by value/risk):
+(1) expose a clearer CLI error when a recipient count mismatch/truncated multi header occurs
+(mostly already covered by library messages; only worth doing with tests);
+(2) add a `verify`-like envelope inspection subcommand or `open --dry-run`? (only if it adds real
+value and stays small);
+(3) run a longer deterministic fuzz pass (e.g. `./tests/test_sigil2_fuzz 200`) and/or extend the
+fuzz harness to multi-recipient envelopes (all modes at 1 MiB boundary) — a real coverage gap:
+the fuzz harness currently exercises recipient and seed modes only;
+(4) consider optional multi-recipient CLI listing/validation conveniences only if not bloat.

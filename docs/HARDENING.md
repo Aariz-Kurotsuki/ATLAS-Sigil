@@ -114,3 +114,38 @@ make sanitize                    # ASan + UBSan build, then make clean before no
 make all && ./tests/test_gui.sh ./atlas-sigil-gui
 ./tests/test_sigil2_fuzz 100     # longer deterministic fuzz run
 ```
+
+
+## 6. Addendum: v0.9.0 (M11–M16) re-check
+
+**Status:** re-run of the existing checks after the ML-DSA-65, hybrid signature, encrypted key,
+keywrap and multi-recipient milestones. Still engineering evidence, not an audit.
+
+- **Sanitizers (2026-12-27 07:04–07:07 +06):** `make test` and `make sanitize` pass on v0.9.0
+  (sigil2 284, fuzz 312, mldsa65 67 incl. 17 official ACVP sample vectors, mlkem768 17 incl. 7
+  official ACVP vectors, curve 97, all primitive/CLI/legacy/v2 CLI/GUI argument checks; GUI
+  skipped under sanitizers as before). No sanitizer diagnostics or leaks were reported.
+- **Static analysis (07:10 +06):** `gcc -fanalyzer` and `clang --analyze` on the modified
+  `src/sigil2.c` and `src/main.c` were clean (exit 0, no warnings). The other sources were not
+  re-run through the analyzers at M16.
+- **Multi-recipient review notes (code review, not formal verification):**
+  - Header buffers in `sg2_seal_fd` / `sg2_open_fd` are fixed `SG2_MAX_HDR_SIZE` (18706 bytes =
+    `18 + 1168 * 16`), and the recipient count is validated as `1..16` before `hdrlen` is computed
+    or any entry is read, so a hostile count cannot overrun the buffer; the wrapped-key AAD buffer
+    adds 9 bytes for the chunk length/final fields.
+  - The per-slot wrap AAD is built by copying the complete header and zeroing every
+    `wrapped_ck`/`tag` field, identically on seal and open; wrapped-key tags and chunk tags are
+    verified before plaintext is released (AEAD open checks its tag before writing plaintext).
+  - Seal random input is checked against `32 + 64*n`; all slots' `epk` and ML-KEM ciphertexts are
+    staged before wrapping so the AAD is complete. Per-slot shared secrets and the unwrapped key
+    attempt are wiped after every try, including failed slots; low-order X25519 slots are skipped
+    on open. Open tries at most 16 slots and fails closed if none authenticates.
+  - Tests cover wrong/non-recipient keys, count 0/17, tamper in every slot field (for both a
+    matching and a non-matching slot), tampered chunk tag, trailing data, truncation, signed and
+    unsigned multi envelopes, and wrong/missing expected signers. These are regression tests, not a
+    proof against arbitrary malformed input.
+  - Constant-time properties of the new paths rely on the same primitives reviewed in §4; the
+    multi-slot loop itself is intentionally early-exiting on the first authenticating slot, which
+    reveals only which slot matched (already implicit in which key succeeds) and not key material.
+- **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
+  work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

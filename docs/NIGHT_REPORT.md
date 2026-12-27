@@ -1,8 +1,10 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:10 +0600 with M11–M16)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
-Done marker: `NIGHT_DONE` (atlas-sigil root). All work committed locally; **nothing pushed**.
+All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
+work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
+the M11–M16 continuation is appended below.
 
 ## What was built
 
@@ -20,6 +22,13 @@ AOT compiler. Everything below was implemented during this shift and verified on
 | M6 | `cacaed3` | From-scratch ML-KEM-768 (17 incl. 7 official NIST ACVP vectors, seeded from usnistgov/ACVP-Server) |
 | M7 | `d716732` | v2 "Constellation" envelope (format 0x02): hybrid X25519 + ML-KEM-768 recipient mode, Argon2id passphrase mode, 1 MiB chunked XChaCha20-Poly1305 streaming AEAD, optional Ed25519 signature, keygen/sign/verify/hash/bench CLI (150 library tests + CLI script) |
 | M8 | `a35cbcf` | Hardening: deterministic 312-check fuzz harness, ASan+UBSan green across the suite, gcc `-fanalyzer` and clang analyzer clean, zero-length memcpy UBSan fix, fd-handling fix, `docs/HARDENING.md` review notes |
+| M11 | `e517334` | ML-DSA-65 (FIPS 204) from scratch (`src/mldsa.{c,h}`): 67 checks incl. 17 official NIST ACVP sample vectors (keyGen/sigGen/sigVer) |
+| M12 | `28860e1` | Hybrid Ed25519 + ML-DSA-65 signatures in v2 identities (`ASK2`/`ASP2`, 2501/3205 bytes), self-framing 5363-byte `ASG2` trailers and `ASS1` detached signatures (alg 2); legacy 102-byte v1 signatures still readable; CLI/bench/docs (v0.5.0) |
+| M12.1 | `ba69675` | Hedged ML-DSA-65 signing in the CLI using OS randomness (`sign_mldsa_rnd`); library default stays deterministic; wire format unchanged (v0.5.1) |
+| M13 | `14677d3` | Downgrade protection: v2 public identities refuse legacy Ed25519-only trailers/signatures by default; explicit opt-in via bare v1 key or `--allow-legacy-signature` with stderr warning (v0.6.0) |
+| M14 | `c1d2005` | Encrypted private key files (`ASKE`, 2574 bytes: Argon2id with seed-mode bounds + XChaCha20-Poly1305 over the `ASK2` bundle, 57-byte header as AAD); `keygen --passphrase-file`, `--key-passphrase-file` on seal/open/sign; wrong passphrase/tamper fail closed (v0.7.0) |
+| M15 | `a40a027` | `keywrap` command: encrypt an existing plaintext v2 key or rekey an `ASKE` key under a new passphrase/fresh Argon2id params, atomically, in-place allowed; refuses legacy `ASK1`, `--out -`, and outputs equal to passphrase files; `keygen` also refuses to overwrite its passphrase file (v0.8.0) |
+| M16 | `12cc82f` | Multi-recipient envelopes, additive wire mode `0x03`: header `18 + 1168·n` bytes (1–16 slots of `epk(32) || mlkem_ct(1088) || wrapped_ck(32) || tag(16)`); random content key per envelope wrapped per recipient with HKDF-SHA512 (salt = header with wrap/tag fields zeroed, info `ATLAS-SIGIL-V2 multi-wrap`, L=56) + XChaCha20-Poly1305 (AAD = zeroed-wrap header); any listed recipient key opens; signatures allowed in recipient/multi modes; CLI `seal` accepts repeated `--pub` (max 16); 43 new library checks (284 total) + CLI tests (v0.9.0) |
 | docs | `fe8e917`, `831ad42` | Night checkpoint through M10 |
 
 Legacy v0/v0.1 ciphertext, CLI and GUI still work; v2 is additive. The engine and CLI depend only
@@ -78,6 +87,35 @@ at exit.
   fixed, regression cases added as `tests/cases/23_list_push_arg_eval.bx` and
   `tests/traps/17_push_value_oob.bx`), and fuzzer generator assigning to loop counters (fixed).
 
+### M11–M16 verification (atlas-sigil)
+- M11: `tests/test_mldsa` 67/67 (17 official ACVP sample vectors from NIST's ACVP-Server repository,
+  provenance recorded in `tests/vectors_mldsa65_acvp.txt` and `docs/CRYPTO.md` §3); `make test` and
+  `make sanitize` green at M11.
+- M12/M12.1: `make test` ALL PASS at v0.5.0 and v0.5.1 (sigil2 208/212 checks as of M13; fuzz 312;
+  mldsa65 67; mlkem768 17; curve 97; all CLI/GUI scripts); `make sanitize` ALL PASS; release builds
+  warning-free. Hedged signing is checked by the CLI script (two signatures of the same message
+  differ only after the unsigned prefix, both verify).
+- M13: signature checks: legacy trailer/signature refused for a v2 `--pub` by default (no output
+  file), accepted with `--allow-legacy-signature` plus warning; v1 `--pub` and bare Ed25519 library
+  key remain the explicit legacy paths. `make test` and `make sanitize` ALL PASS.
+- M14: `make test` and `make sanitize` ALL PASS (sigil2 241; fuzz 312; mldsa65 67; mlkem768 17;
+  curve 97; CLI/GUI scripts); ASKE round-trip, wrong passphrase, header/body tamper, bounds and
+  overwrite refusals covered in library and CLI tests.
+- M15: `make test` and `make sanitize` ALL PASS; keywrap tests cover plaintext→ASKE, rekey
+  old→new, in-place `--key == --out`, wrong/missing old passphrase, `ASK1` refusal, `--out -`,
+  passphrase-file overwrite refusal, bad Argon2 params and short passphrase.
+- M16 (final state, 2026-12-27 07:04–07:08 +06): clean release build warning-free,
+  `atlas-sigil 0.9.0` / `atlas-sigil-gui 0.9.0`; `make test` ALL PASS (sigil2 284, fuzz 312,
+  mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97, sha2 43, keccak 24, chacha 35,
+  blake2b 21, argon2 22, core/codec/engine/message, legacy CLI, legacy message, v2 CLI, GUI
+  argument tests); `make sanitize` (ASan+UBSan+LSan) ALL PASS with 0 sanitizer diagnostics (GUI
+  skipped as before); release binaries rebuilt clean afterwards; smoke test (two keygens, `seal`
+  with two `--pub`, open with the second key, `cmp` ok) and `tests/test_v2_cli.sh` passed.
+- Extra static analysis (07:10 +06): `gcc -fanalyzer` and `clang --analyze` on the modified
+  `src/sigil2.c` and `src/main.c` were clean (exit 0, no warnings).
+- All counts above are from commands actually run in this workspace on 2026-12-27; nothing was
+  pushed and no external service/telemetry was used.
+
 ## Honest limits and framing
 
 - **"Quantum-hard" framing:** the design follows standard hybrid post-quantum practice — X25519 +
@@ -105,20 +143,33 @@ at exit.
 - **Test scope:** all results above are from the commands actually run on 2026-12-27; no coverage
   claim beyond the checked-in suites; GUI not rebuilt in the M8 continuation's final test run (it was
   verified by its script earlier). `make test` intentionally skips the GUI.
+- **M11–M16 limits:** ML-DSA-65, hybrid identities/trailers/detached signatures, encrypted `ASKE`
+  keys, `keywrap` and multi-recipient mode remain **unaudited**; passing ACVP sample vectors and
+  negative tests is not a security proof. ML-DSA-65 vector coverage is 17 official ACVP sample
+  cases plus internal checks, not an exhaustive validation suite. Encrypted keys protect keys at
+  rest only; an unlocked key and passphrase exist in process memory while a command runs, and weak
+  passphrases stay weak. Legacy `ASK1` keys cannot be wrapped. Multi-recipient mode caps at 16
+  recipients, adds 1168 bytes of header per recipient, reveals the recipient count, stores no
+  recipient public keys, tries slots sequentially on open (work grows linearly, max 16 tries), and
+  all recipients share one content key (each slot has its own ephemeral X25519 + ML-KEM-768
+  exchange). Downgrade protection (M13) is an explicit policy opt-in, not a new wire version.
 
 ## Repository state at end of shift
 
-- `atlas-sigil`: commits through M8 (`a35cbcf`), checkpoint updates (`fe8e917`, `831ad42`), plus
-  this report and `NIGHT_DONE` commit. Working tree clean; remote not pushed.
+- `atlas-sigil`: commit `12cc82f` (M16, v0.9.0) is HEAD; full local history M0–M16 is committed
+  (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`, M13 `14677d3`, M14 `c1d2005`, M15 `a40a027`,
+  M16 `12cc82f`). Working tree clean; remote not pushed. `docs/NIGHT_CHECKPOINT.md` holds the
+  per-milestone record and next-step list.
 - `Bloom-X`: M9 `fc43257`, M10 `fc8a842`; working tree clean; remote not pushed.
-- Night-shift automation `aut_2b4316072001gIbxQsT6S0HOKc` deleted after this report was written.
+- The original 05:10 shift automation `aut_2b4316072001gIbxQsT6S0HOKc` was deleted after the first
+  report; the continuation automation is `aut_2b4d39261001V3TTOAXx7sdYF3` (until 09:23 +06).
 
 ## Suggested next steps for the user
 
-1. Read `README.md`, `docs/CRYPTO.md`, `docs/HARDENING.md` and (for M10)
-   `Bloom-X/bloomx/tools/bxaot/README.md`.
+1. Read `README.md`, `docs/CRYPTO.md`, `docs/HARDENING.md`, `docs/NIGHT_CHECKPOINT.md` and (for
+   Bloom-X) `Bloom-X/bloomx/tools/bxaot/README.md`.
 2. Run `make test` and `make sanitize` in atlas-sigil, and `make test` in
    `Bloom-X/bloomx/tools/bxaot` to re-verify on your own time.
 3. If you want the work published, review the local commits and push both repos yourself.
 4. Treat the crypto and the compiler as educational/experimental until an independent review says
-   otherwise.
+   otherwise. Multi-recipient mode is the newest and least-reviewed part of the envelope.
