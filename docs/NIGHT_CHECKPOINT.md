@@ -217,9 +217,32 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   Ed25519-only signatures.
 - Time at M12 completion: 2026-12-27 06:29 +06.
 
+## M12.1 delivered (atlas-sigil, v0.5.1)
+- Hedged ML-DSA-65 signing exposed without changing the wire format: `sg2_options` adds
+  `const uint8_t *sign_mldsa_rnd` (32 bytes, optional). NULL = deterministic rnd=0 (existing
+  library behavior/tests unchanged); non-NULL = hedged signing and requires `sign_mldsa_seed`
+  (rejected otherwise, as is rnd in seed mode). Explicit all-zero rnd is byte-identical to NULL.
+- CLI: `seal --sign-key` and `sign` read 32 bytes of OS randomness for v2 keys (hedged);
+  verification is unchanged because verification recomputes with the signature's own randomness.
+  `verify` accepts both deterministic and hedged signatures. Legacy v1 keys remain Ed25519-only.
+- Tests: `tests/test_sigil2.c` 207 checks (+10): default deterministic, explicit zero rnd equals
+  default, hedged seal changes only the ML-DSA-65 signature region, hedged opens with expected
+  identity, wrong expected identity rejected, rnd without hybrid seed rejected.
+  `tests/test_v2_cli.sh` signs twice with the same key/message and checks the files differ only
+  after offset 2054 (Ed25519 sig/keys unchanged) and both verify.
+- VERSION 0.5.1 (Makefile, src/main.c, tests, README JSON, CRYPTO/SPEC headers).
+- Verification (2026-12-27 ~06:30-06:34 +06): `make test` ALL PASS (sigil2 207, fuzz 312,
+  mldsa65 67, all others + CLI/GUI); `make sanitize` ALL PASS; release binary rebuilt.
+- Honest status: hedging is a fault-injection countermeasure using OS randomness; it is not a
+  proof against all side-channel/fault attacks. The format, composition and implementation remain
+  unaudited.
+- Time at M12.1 completion: 2026-12-27 06:34 +06.
+
 ## Next exact step
-M12 is complete and committed. Candidate next additive improvements (pick by value/risk):
-(1) hedged ML-DSA-65 signing option in the v2 format/CLI (currently deterministic rnd=0) —
-needs new format/flag and CSPRNG wiring; (2) multi-signer / key-rotation or signature-suite
-versioning; (3) audit-style constant-time review notes for the new hybrid compare path; (4) write
-the NIGHT_REPORT.md update for M11–M12 when the shift ends. Keep NIGHT_DONE absent; never push.
+M12 and M12.1 are complete and committed. Candidate next additive improvements (pick by
+value/risk):
+(1) extract a reusable deterministic/hedged signing helper so seal/sign share code and add a
+signature-suite/id registry for future algorithms; (2) constant-time/audit review notes for the
+hybrid verify path and ML-DSA-65 (e.g. compile with extra warnings, add adversarial tests);
+(3) multi-recipient envelope mode (new mode id) or multi-signer trailer; (4) update
+docs/NIGHT_REPORT.md with M11–M12.1 if the shift ends. Keep NIGHT_DONE absent; never push.

@@ -129,3 +129,5 @@ removed from the worktree, and M11/M12 below were added.)
   `ASK1`/`ASP1` still readable; hybrid 5363-byte `ASG2`/`ASS1` v2 alg 2 signatures (Ed25519 +
   ML-DSA-65, deterministic rnd=0, contexts ENVELOPE/DETACHED), legacy 102-byte v1 alg 1 readable;
   CLI/bench/tests/docs updated. See docs/NIGHT_CHECKPOINT.md M12 section for verification details.
+- M12.1 (v0.5.1): hedged ML-DSA-65 signing with OS randomness in the CLI (`sg2_options.sign_mldsa_rnd`,
+  library default remains deterministic); wire format unchanged; tests updated.

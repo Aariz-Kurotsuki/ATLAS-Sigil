@@ -13,7 +13,7 @@ It ships as two front ends over the same C99 engine:
 - **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
   the legacy v0.1 text format (unchanged in v0.4).
 
-> **Stage: v0.5 experimental (unreviewed, not audited).** The v2 envelope is
+> **Stage: v0.5.1 experimental (unreviewed, not audited).** The v2 envelope is
 > implemented end-to-end from standard primitives written from scratch and
 > checked against published vectors, but the composition itself has no external
 > review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
@@ -193,7 +193,7 @@ security; do not protect real secrets with this release.
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version` (`0.5.0`), `present`,
+  [--json]`: `node`, `contract` (1), `version` (`0.5.1`), `present`,
   `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
   `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.

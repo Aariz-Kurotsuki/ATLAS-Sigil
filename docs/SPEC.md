@@ -1,7 +1,7 @@
 # ATLAS-Sigil working specification
 
 **Status:** working specification for the legacy v0/v0.1 text format **and**
-the additive v2 "Constellation" envelope (format `0x02`). Version 0.5.0 ships
+the additive v2 "Constellation" envelope (format `0x02`). Version 0.5.1 ships
 from-scratch primitives, the v2 CLI commands with hybrid Ed25519 + ML-DSA-65
 signatures, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
 `0x00` envelopes remain decryptable. Experimental and unreviewed — not for
@@ -353,8 +353,9 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   legacy 102-byte Ed25519-only trailers
   (`"ASG2" || version(1) || alg(1) || ed_pub(32) || sig(64)`) remain readable.
   Both sign `SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes before trailer)`;
-  ML-DSA-65 uses context `ATLAS-SIGIL-V2-ENVELOPE` with deterministic
-  `rnd = 0`. Opening a signed envelope requires the expected signer: a full v2
+  ML-DSA-65 uses context `ATLAS-SIGIL-V2-ENVELOPE` with 32 bytes of `rnd`
+  (CLI: fresh OS randomness / hedged; library default: all-zero deterministic).
+  Opening a signed envelope requires the expected signer: a full v2
   public identity for hybrid trailers (both embedded keys must match and both
   signatures must verify), a bare Ed25519 key or full v2 identity for legacy
   trailers. Unsigned envelopes opened with an expected signer are rejected.

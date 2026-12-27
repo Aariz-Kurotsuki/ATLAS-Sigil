@@ -150,6 +150,10 @@ typedef struct {
     const uint8_t *sign_mldsa_seed;     /* seal: 32-byte ML-DSA-65 seed -> hybrid
                                            trailer; requires sign_seed.  NULL
                                            with sign_seed set = legacy Ed25519. */
+    const uint8_t *sign_mldsa_rnd;      /* seal: optional 32-byte randomness for
+                                           hedged ML-DSA-65 signing; requires
+                                           sign_mldsa_seed.  NULL = deterministic
+                                           (rnd = 0). */
     const uint8_t *expected_signer;     /* open: 32-byte Ed25519 pk, or NULL.
                                            Required for any signed envelope. */
     const sg2_public_id *expected_hybrid_signer; /* open: full expected public

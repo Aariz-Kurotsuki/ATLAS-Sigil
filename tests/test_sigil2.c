@@ -762,6 +762,65 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
               "legacy trailer truncated rejected");
         free(lct);
     }
+    /* Hedged ML-DSA-65 signing: optional 32-byte randomness; NULL or an
+     * all-zero rnd stays deterministic; nonzero rnd changes only the
+     * ML-DSA-65 signature bytes. */
+    {
+        static const char msg[] = "hedged signing payload";
+        static const uint8_t zero_rnd[SG_MLDSA65_RND_BYTES] = {0};
+        uint8_t hrnd[SG_MLDSA65_RND_BYTES];
+        sg2_options hopt, hopen;
+        uint8_t *dct = NULL, *zct = NULL, *hct = NULL, *hpt = NULL;
+        size_t dlen = 0, zlen = 0, hlen = 0, hptlen = 0;
+        size_t i, sigpos;
+        const size_t pqsig_bytes = SG_MLDSA65_SIG_BYTES;
+
+        for (i = 0; i < sizeof hrnd; i++) hrnd[i] = (uint8_t)(0xA0 + i);
+        hopt = opt;
+        hopt.sign_seed = sign_seed;
+        hopt.sign_mldsa_seed = pq_seed;
+        hopt.sign_mldsa_rnd = NULL;
+        hopen = oopt;
+        hopen.expected_signer = signer_pub;
+        hopen.expected_hybrid_signer = &signer_id;
+
+        check(seal_buf((const uint8_t *)msg, sizeof msg - 1, &hopt, rnd, 64,
+                       &dct, &dlen, err, sizeof err) == 0, "deterministic hybrid seal");
+        hopt.sign_mldsa_rnd = zero_rnd;
+        check(seal_buf((const uint8_t *)msg, sizeof msg - 1, &hopt, rnd, 64,
+                       &zct, &zlen, err, sizeof err) == 0, "zero-rnd hybrid seal");
+        check(zlen == dlen && memcmp(zct, dct, dlen) == 0,
+              "explicit zero rnd equals deterministic");
+        hopt.sign_mldsa_rnd = hrnd;
+        check(seal_buf((const uint8_t *)msg, sizeof msg - 1, &hopt, rnd, 64,
+                       &hct, &hlen, err, sizeof err) == 0, "hedged hybrid seal");
+        check(hlen == dlen, "hedged envelope size unchanged");
+        sigpos = hlen - SG2_SIG_TRAILER_SIZE;
+        check(memcmp(hct, dct, sigpos + SG2_SIG_OFF_PQ_SIG) == 0,
+              "hedged changes only ML-DSA-65 signature bytes");
+        check(memcmp(hct + sigpos + SG2_SIG_OFF_PQ_SIG,
+                     dct + sigpos + SG2_SIG_OFF_PQ_SIG, pqsig_bytes) != 0,
+              "hedged ML-DSA-65 signature differs");
+        check(open_buf(hct, hlen, &hopen, &hpt, &hptlen, err, sizeof err) == 0 &&
+              hptlen == sizeof msg - 1 && memcmp(hpt, msg, hptlen) == 0,
+              "hedged hybrid open");
+        free(hpt); hpt = NULL;
+        {
+            sg2_options bad = hopen;
+            bad.expected_hybrid_signer = &other_id;
+            check(open_buf(hct, hlen, &bad, &hpt, &hptlen, err, sizeof err) == -1,
+                  "hedged wrong expected identity rejected");
+        }
+        {
+            sg2_options bad = hopt;
+            bad.sign_mldsa_seed = NULL;
+            check(seal_buf((const uint8_t *)msg, sizeof msg - 1, &bad, rnd, 64,
+                           &ct2, &ct2len, err, sizeof err) == -1 && ct2 == NULL,
+                  "ML-DSA rnd without hybrid seed rejected");
+        }
+        free(dct); free(zct); free(hct);
+    }
+
     /* NULL args */
     {
         check(sg2_seal_fd(-1, -1, NULL, rnd, 64, err, sizeof err) == -1, "seal NULL opt rejected");

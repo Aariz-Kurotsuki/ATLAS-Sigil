@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.5.0"
+#define SIGIL_VERSION "0.5.1"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -954,7 +954,7 @@ static int cmd_seal(int argc, char **argv) {
     sg2_secret_id signer;
     sg2_public_id recip;
     sg2_options opt;
-    uint8_t rnd[64];
+    uint8_t rnd[64], sign_rnd[SG_MLDSA65_RND_BYTES];
     size_t rnd_len = 0;
     int in_fd = -1, rc = 1;
     int have_out = 0;
@@ -962,6 +962,7 @@ static int cmd_seal(int argc, char **argv) {
     char err[160];
     memset(&signer, 0, sizeof signer);
     memset(&recip, 0, sizeof recip);
+    memset(sign_rnd, 0, sizeof sign_rnd);
     sg2_options_init(&opt);
 
     if (seed_file) {
@@ -981,7 +982,12 @@ static int cmd_seal(int argc, char **argv) {
             if (load_secret_id("signing key", sign_key, &signer) != 0) goto cleanup;
             opt.sign_seed = signer.ed_seed;
             if (signer.has_mldsa) {
+                if (sigil_random_bytes(sign_rnd, sizeof sign_rnd) != 0) {
+                    fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
+                    goto cleanup;
+                }
                 opt.sign_mldsa_seed = signer.mldsa_seed;
+                opt.sign_mldsa_rnd = sign_rnd;
             } else {
                 fprintf(stderr, "atlas-sigil: note: legacy signing key has no ML-DSA-65 key; writing an Ed25519-only signature trailer\n");
             }
@@ -1010,6 +1016,7 @@ cleanup:
     sigil_wipe(pass, sizeof pass);
     sigil_wipe(&signer, sizeof signer);
     sigil_wipe(rnd, sizeof rnd);
+    sigil_wipe(sign_rnd, sizeof sign_rnd);
     return rc;
 }
 
@@ -1123,14 +1130,14 @@ static int cli_hybrid_sign_digest(uint8_t ed_sig[64],
                                   uint8_t pq_sig[SG_MLDSA65_SIG_BYTES],
                                   const uint8_t ed_seed[32],
                                   const uint8_t pq_seed[SG_MLDSA65_SEED_BYTES],
+                                  const uint8_t pq_rnd[SG_MLDSA65_RND_BYTES],
                                   const uint8_t digest[64]) {
     uint8_t sk[SG_MLDSA65_SK_BYTES];
-    uint8_t zero[SG_MLDSA65_RND_BYTES] = {0};
     int rc = -1;
     if (sg_mldsa65_keygen(pq_pub, sk, pq_seed) != 0) goto done;
     if (sg_mldsa65_sign(pq_sig, sk, digest, 64,
                         (const uint8_t *)SG2_SIG_CTX_DETACHED,
-                        sizeof(SG2_SIG_CTX_DETACHED) - 1u, zero) != 0) goto done;
+                        sizeof(SG2_SIG_CTX_DETACHED) - 1u, pq_rnd) != 0) goto done;
     if (sg_ed25519_sign(ed_sig, digest, 64, ed_seed) != 0) goto done;
     rc = 0;
 done:
@@ -1162,10 +1169,12 @@ static int cmd_sign(int argc, char **argv) {
     }
     sg2_secret_id sec;
     uint8_t digest[64], sigfile[SG2_DETACHED_SIG_SIZE];
+    uint8_t pq_rnd[SG_MLDSA65_RND_BYTES];
     size_t sig_len;
     int in_fd = -1, rc = 1, have_out = 0;
     sigil_output out;
     memset(&sec, 0, sizeof sec);
+    memset(pq_rnd, 0, sizeof pq_rnd);
     if (load_secret_id("signing key", key_path, &sec) != 0) goto cleanup;
     in_fd = input_open(in_path);
     if (in_fd < 0) goto cleanup;
@@ -1177,8 +1186,12 @@ static int cmd_sign(int argc, char **argv) {
     if (sec.has_mldsa) {
         uint8_t ed_sig[64], pq_sig[SG_MLDSA65_SIG_BYTES];
         uint8_t pq_pub[SG_MLDSA65_PK_BYTES], ed_pub[32];
+        if (sigil_random_bytes(pq_rnd, sizeof pq_rnd) != 0) {
+            fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
+            goto cleanup;
+        }
         if (cli_hybrid_sign_digest(ed_sig, pq_pub, pq_sig, sec.ed_seed,
-                                   sec.mldsa_seed, digest) != 0) {
+                                   sec.mldsa_seed, pq_rnd, digest) != 0) {
             fprintf(stderr, "atlas-sigil: signing failed\n");
             goto cleanup;
         }
@@ -1222,6 +1235,7 @@ cleanup:
     sigil_wipe(&sec, sizeof sec);
     sigil_wipe(digest, sizeof digest);
     sigil_wipe(sigfile, sizeof sigfile);
+    sigil_wipe(pq_rnd, sizeof pq_rnd);
     return rc;
 }
 

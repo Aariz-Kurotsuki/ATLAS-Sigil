@@ -275,6 +275,23 @@ out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" < "$TMP/msg")"
     fail "detached verify stdin"
 [ "$out" = "signature valid" ] || fail "detached verify stdin output"
 
+# CLI hybrid signing is hedged with OS randomness: two signatures over the same
+# message differ in the ML-DSA-65 signature bytes, while the Ed25519 signature
+# and embedded keys are unchanged, and both verify.
+"$BIN" sign --key "$TMP/signer.key" --in "$TMP/msg" --out "$TMP/msg2.sig" ||
+    fail "detached sign second"
+[ "$(fsize "$TMP/msg2.sig")" = 5363 ] || fail "second detached signature size"
+if cmp -s "$TMP/msg.sig" "$TMP/msg2.sig"; then
+    fail "hedged detached signatures are identical"
+fi
+head -c 2054 "$TMP/msg.sig" > "$TMP/sig.prefix1"
+head -c 2054 "$TMP/msg2.sig" > "$TMP/sig.prefix2"
+cmp -s "$TMP/sig.prefix1" "$TMP/sig.prefix2" ||
+    fail "hedged signatures differ outside ML-DSA-65 signature"
+out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg2.sig" --in "$TMP/msg")" ||
+    fail "second hedged detached verify"
+[ "$out" = "signature valid" ] || fail "second hedged verify output: $out"
+
 # ---- legacy v1 identity compatibility ----
 # A v1 bundle is the v2 prefix (same key material) with ASK1/ASP1 magic and
 # version byte 1.  The new binary must read v1 keys and legacy Ed25519-only

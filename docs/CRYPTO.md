@@ -206,8 +206,10 @@ digest = SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope_bytes_before_trailer)
 `envelope_bytes_before_trailer` is the header followed by every record
 (`LE32(ct_len) || ciphertext || tag`) in order. Ed25519 signs the 64-byte
 digest directly (as in v0.4.0); ML-DSA-65 signs it through its external
-interface with the context `ATLAS-SIGIL-V2-ENVELOPE` and `rnd = 0`
-(deterministic). A hybrid trailer is valid only if **both** signatures verify.
+interface with the context `ATLAS-SIGIL-V2-ENVELOPE` and 32 bytes of `rnd`.
+The CLI supplies fresh OS randomness (hedged, FIPS 204 recommended); library
+callers that omit `sign_mldsa_rnd` get the deterministic variant
+(`rnd = 0`). A hybrid trailer is valid only if **both** signatures verify.
 
 Legacy Ed25519-only trailer — **102 bytes** (`version 1`, `alg 1`):
 
@@ -234,7 +236,7 @@ Hybrid Ed25519 + ML-DSA-65 trailer — **5363 bytes** (`version 2`, `alg 2`):
 ```text
 ed_sig = Ed25519.Sign(ed_seed, digest)
 pq_sig = ML-DSA-65.Sign(mldsa_sk, digest, ctx="ATLAS-SIGIL-V2-ENVELOPE",
-                        rnd=0^32)
+                        rnd[32])   # OS randomness (hedged) or zero^32 (deterministic)
 ```
 
 Open rules:
@@ -323,7 +325,8 @@ ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)
 digest   = SHA-512("ATLAS-SIGIL-V2-SIGN" || message)
 ed_sig   = Ed25519.Sign(ed_seed, digest)
 mldsa_sig = ML-DSA-65.Sign(mldsa_sk, digest,
-                           ctx="ATLAS-SIGIL-V2-DETACHED", rnd=0^32)
+                           ctx="ATLAS-SIGIL-V2-DETACHED", rnd[32])
+# rnd[32] = OS randomness (CLI hedged signing); zero^32 = deterministic
 ```
 
 `sign` writes the hybrid file for a v2 signing key and the legacy Ed25519-only
@@ -356,9 +359,10 @@ internal and external-mu variants.
 
 **Integration status:** ML-DSA-65 is wired into v2 identities, hybrid envelope
 trailers and hybrid detached signatures alongside Ed25519 (sections 5.5–5.7).
-Signing uses the deterministic variant (`rnd = 0`) for reproducible outputs;
-hedged signing is supported by the primitive API. Legacy Ed25519-only trailers
-and detached signatures remain readable. The hybrid signature composition has
+The CLI signs with the hedged variant (32 bytes of OS randomness); the library
+default remains deterministic (`rnd = 0`) when `sign_mldsa_rnd` is omitted or
+all zero, which reproducible tests use. Legacy Ed25519-only trailers and
+detached signatures remain readable. The hybrid signature composition has
 not been externally reviewed, and the from-scratch ML-DSA-65 implementation is
 not audited.
 
@@ -386,7 +390,7 @@ not audited.
   unchanged; v2 shares no wire format with them. `open` accepts only v2
   binary envelopes (use `decrypt` for legacy text).
 
-## 7. CLI summary (v0.5.0)
+## 7. CLI summary (v0.5.1)
 
 ```text
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
@@ -450,10 +454,12 @@ atlas-sigil --help
   64 MiB default raises attacker cost but does not create entropy.
 - **Untrusted envelopes can request up to 256 MiB** of Argon2id memory; this is
   bounded but still a local resource cost.
-- **Hybrid signatures use deterministic ML-DSA-65 (`rnd = 0`).** The
-  deterministic variant is used for reproducible tests; it is not claimed to
-  be hedged against fault attacks. Hedged signing exists in the primitive API
-  but is not yet exposed by the CLI/envelope format.
+- **Hedged versus deterministic ML-DSA-65.** The CLI uses hedged ML-DSA-65
+  signing with fresh OS randomness for every seal/sign operation; the library
+  default is the deterministic variant (`rnd = 0`) unless `sign_mldsa_rnd` is
+  supplied. Reproducible tests pin the deterministic path. Hedging with good
+  randomness is a fault-injection countermeasure, not a proof against all
+  side-channel or fault attacks.
 - **Key seeding:** a v2 identity stores a 32-byte ML-DSA-65 seed (like the
   Ed25519 seed and ML-KEM `d`/`z`), so identity files are seed-based rather
   than expanded-key based. Compromise of an identity file compromises all four

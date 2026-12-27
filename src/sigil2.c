@@ -309,22 +309,23 @@ static void sig_hash_update(sig_hash *h, const uint8_t *buf, size_t n) {
 }
 
 /* Hybrid signature over the 64-byte domain-separated digest: Ed25519 signs
- * the digest directly; ML-DSA-65 signs it deterministically (rnd = 0) with the
- * caller's usage context.  Outputs the ML-DSA-65 public key derived from the
- * seed so the trailer can embed it.  Returns 0 or -1. */
+ * the digest directly; ML-DSA-65 signs it with the caller's usage context and
+ * hedging randomness (rnd of 32 bytes; all-zero = deterministic).  Outputs the
+ * ML-DSA-65 public key derived from the seed so the trailer can embed it.
+ * Returns 0 or -1. */
 static int sign_hybrid_digest(uint8_t ed_sig[64],
                               uint8_t pq_pub[SG_MLDSA65_PK_BYTES],
                               uint8_t pq_sig[SG_MLDSA65_SIG_BYTES],
                               const uint8_t ed_seed[32],
                               const uint8_t pq_seed[SG_MLDSA65_SEED_BYTES],
+                              const uint8_t pq_rnd[SG_MLDSA65_RND_BYTES],
                               const uint8_t digest[64],
                               const char *ctx, size_t ctxlen) {
     uint8_t sk[SG_MLDSA65_SK_BYTES];
-    uint8_t zero[SG_MLDSA65_RND_BYTES] = {0};
     int rc = -1;
     if (sg_mldsa65_keygen(pq_pub, sk, pq_seed) != 0) goto done;
     if (sg_mldsa65_sign(pq_sig, sk, digest, 64,
-                        (const uint8_t *)ctx, ctxlen, zero) != 0) goto done;
+                        (const uint8_t *)ctx, ctxlen, pq_rnd) != 0) goto done;
     if (sg_ed25519_sign(ed_sig, digest, 64, ed_seed) != 0) goto done;
     rc = 0;
 done:
@@ -376,7 +377,10 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
 
     if (opt->mode == SG2_MODE_SEED) {
         uint64_t m;
-        if (opt->sign_seed || opt->sign_mldsa_seed) { set_err(err_out, err_n, "signing requires recipient mode"); return -1; }
+        if (opt->sign_seed || opt->sign_mldsa_seed || opt->sign_mldsa_rnd) {
+            set_err(err_out, err_n, "signing requires recipient mode");
+            return -1;
+        }
         if (!opt->passphrase ||
             opt->passphrase_len < SG2_PASSPHRASE_MIN ||
             opt->passphrase_len > SG2_PASSPHRASE_MAX) {
@@ -419,6 +423,10 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
         if (random_len < 64u) { set_err(err_out, err_n, "internal error: random too short"); return -1; }
         if (opt->sign_mldsa_seed && !opt->sign_seed) {
             set_err(err_out, err_n, "hybrid signing requires both Ed25519 and ML-DSA-65 keys");
+            return -1;
+        }
+        if (opt->sign_mldsa_rnd && !opt->sign_mldsa_seed) {
+            set_err(err_out, err_n, "ML-DSA-65 signing randomness requires hybrid signing");
             return -1;
         }
         memcpy(eph, random, 32);
@@ -521,9 +529,11 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
         if (opt->sign_mldsa_seed) {
             uint8_t ed_sig[64], pq_sig[SG_MLDSA65_SIG_BYTES];
             uint8_t pq_pub[SG_MLDSA65_PK_BYTES];
+            uint8_t zero_rnd[SG_MLDSA65_RND_BYTES] = {0};
+            const uint8_t *pq_rnd = opt->sign_mldsa_rnd ? opt->sign_mldsa_rnd : zero_rnd;
             sg_ed25519_public_key(trailer + SG2_SIG_OFF_ED_PUB, opt->sign_seed);
             if (sign_hybrid_digest(ed_sig, pq_pub, pq_sig, opt->sign_seed,
-                                   opt->sign_mldsa_seed, digest,
+                                   opt->sign_mldsa_seed, pq_rnd, digest,
                                    SG2_SIG_CTX_ENVELOPE,
                                    sizeof(SG2_SIG_CTX_ENVELOPE) - 1u) != 0) {
                 set_err(err_out, err_n, "signing failed");
