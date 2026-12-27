@@ -560,7 +560,7 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
     uint8_t rho[32], Kseed[32], tr[64], rp2[64], ctilde[CTILDE_BYTES];
     poly s1[L], s2[K], t0[K], s1hat[L], s2hat[K], t0hat[K];
     poly A[K][L], y[L], w[K], w1[K], c, chat, cs1[L], cs2[K], z[L], r0[K];
-    poly ct0[K], h[K];
+    poly ct0[K], h[K], yhat[L], acc, prod;
     uint32_t kappa = 0;
     int ok = 0, i, j, k;
 
@@ -579,7 +579,6 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
     hash_rhoprime2(rp2, Kseed, rnd, mu);
 
     while (!ok) {
-        poly yhat[L];
         int reject = 0;
 
         expand_mask(rp2, kappa, y);
@@ -588,7 +587,6 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
             ntt(&yhat[j]);
         }
         for (i = 0; i < K; i++) {
-            poly acc;
             memset(&acc, 0, sizeof(acc));
             for (j = 0; j < L; j++) {
                 for (k = 0; k < N; k++) {
@@ -605,13 +603,11 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
         ntt(&chat);
 
         for (j = 0; j < L; j++) {
-            poly prod;
             for (k = 0; k < N; k++) prod.c[k] = mulq(chat.c[k], s1hat[j].c[k]);
             invntt(&prod);
             cs1[j] = prod;
         }
         for (i = 0; i < K; i++) {
-            poly prod;
             for (k = 0; k < N; k++) prod.c[k] = mulq(chat.c[k], s2hat[i].c[k]);
             invntt(&prod);
             cs2[i] = prod;
@@ -635,7 +631,6 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
 
         if (!reject) {
             for (i = 0; i < K; i++) {
-                poly prod;
                 for (k = 0; k < N; k++)
                     prod.c[k] = mulq(chat.c[k], t0hat[i].c[k]);
                 invntt(&prod);
@@ -668,6 +663,7 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
         for (k = 0; k < N; k++) zc.c[k] = center(z[j].c[k]);
         pack_poly(sig + CTILDE_BYTES + (size_t)j * SIG_Z_BYTES, zc.c,
                   20, GAMMA1, 0);
+        wipe(&zc, sizeof(zc));
     }
     hint_pack(sig + SIG_H_OFF, h);
 
@@ -692,6 +688,9 @@ static int sign_core(uint8_t sig[SG_MLDSA65_SIG_BYTES],
     wipe(r0, sizeof(r0));
     wipe(ct0, sizeof(ct0));
     wipe(h, sizeof(h));
+    wipe(yhat, sizeof(yhat));
+    wipe(&acc, sizeof(acc));
+    wipe(&prod, sizeof(prod));
     return 0;
 }
 

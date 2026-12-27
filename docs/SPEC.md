@@ -327,11 +327,11 @@ other invalid character or pair.
   ASK2/ASKE key.
 - **Open** stages plaintext in a temporary 0600 file and publishes it
   atomically; the first 256 KiB is previewed (hex for binary) with a note
-  when truncated. With an ASP2 expected signer the GUI first requires the
-  hybrid trailer; only if the user ticks allow-legacy and the engine refuses
-  with the downgrade-protection error does it rewind the input/output and
-  retry with the bare Ed25519 key. ASP1 identities accept only legacy
-  trailers.
+  when truncated. With an ASP2 expected signer the GUI requires the hybrid
+  trailer by default; when the user ticks allow-legacy it enables
+  `allow_legacy_signature` in the engine, which accepts a legacy
+  Ed25519-only trailer as well but still verifies hybrid trailers normally.
+  ASP1 identities accept only legacy trailers.
 - **Sign** always produces a detached hybrid Ed25519 + ML-DSA-65 signature
   (5363 bytes) over `SHA-512("ATLAS-SIGIL-V2-SIGN" || file)` using fresh OS
   randomness; legacy ASK1 keys are refused. **Verify** refuses a 102-byte
@@ -422,10 +422,13 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   Opening a signed envelope requires the expected signer: a full v2
   public identity for hybrid trailers (both embedded keys must match and both
   signatures must verify). A legacy Ed25519-only trailer is accepted only with
-  a bare Ed25519 key (CLI: a v1 public key, or a v2 public identity with
-  `--allow-legacy-signature`); a v2 identity refuses legacy trailers by
-  default (downgrade protection). Unsigned envelopes opened with an expected
-  signer are rejected.
+  a bare Ed25519 key (CLI: a v1 public key) or when the caller explicitly opts
+  in (CLI: a v2 public identity with `--allow-legacy-signature`; library:
+  `allow_legacy_signature` alongside `expected_hybrid_signer`); a v2 identity
+  refuses legacy trailers by default (downgrade protection). The opt-in only
+  widens acceptance: hybrid trailers still verify and do not fall back to
+  legacy-only checks. Unsigned envelopes opened with an expected signer are
+  rejected.
 - **Identities:** `keygen` creates a v2 secret `"ASK2"` bundle (2501 bytes:
   Ed25519 seed, X25519 secret, ML-KEM-768 decapsulation key, 32-byte ML-DSA-65
   seed) and a public `"ASP2"` bundle (3205 bytes: Ed25519 public key, X25519
@@ -487,7 +490,8 @@ rejected before writing); `--argon2-*` options apply only to `--seed-file`
 (or, on `keygen`, to `--passphrase-file`); signed envelopes require
 `--pub` when opened. With a v2 public identity,
 legacy Ed25519-only trailers/signatures are refused unless
-`--allow-legacy-signature` is given. An encrypted `ASKE` private key is
+`--allow-legacy-signature` is given; the flag accepts legacy in addition to
+hybrid, so hybrid envelopes remain verifiable with it. An encrypted `ASKE` private key is
 unlocked with `--key-passphrase-file FILE` on `seal --sign-key`, `open --key`
 and `sign --key`; using an encrypted key without that option fails, and
 supplying the option for a plaintext `ASK1`/`ASK2` key is rejected. `keywrap`

@@ -769,6 +769,18 @@ if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/legacy-signer.pub" \
 fi
 [ ! -e "$TMP/legacyhyb.pt" ] || fail "hybrid trailer with legacy pub left output"
 
+# --allow-legacy-signature must accept legacy trailers AND still verify hybrid
+# envelopes for a v2 public identity (it widens acceptance, never narrows it).
+"$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/signer.key" \
+    --in "$TMP/msg" --out "$TMP/msg.hybrid2.ct" 2>/dev/null ||
+    fail "hybrid seal for allow-legacy regression"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" --allow-legacy-signature \
+    --in "$TMP/msg.hybrid2.ct" --out "$TMP/msg.hybrid2.pt" 2>"$TMP/hybrid2.err" ||
+    fail "hybrid trailer rejected when --allow-legacy-signature is passed"
+cmp -s "$TMP/msg" "$TMP/msg.hybrid2.pt" || fail "hybrid allow-legacy roundtrip"
+grep -q 'warning' "$TMP/hybrid2.err" ||
+    fail "hybrid allow-legacy opt-in warning missing"
+
 # ---- hash ----
 check_hash() {
     awk -v l="$1" -v h="$2" '$1 == l && $2 == h { found = 1 } END { exit !found }' "$TMP/hash"
@@ -875,6 +887,19 @@ if "$BIN" keygen --out "$TMP/./guard-kgpass" --pub "$TMP/guard-kg.pub" \
 fi
 cmp -s "$TMP/guard-kgpass" "$KEYPASS" || fail "keygen modified passphrase via alias"
 [ ! -e "$TMP/guard-kg.pub" ] || fail "keygen left public key after alias guard"
+# Two outputs that do not exist yet must still be rejected when they name the
+# same file through a lexical or symlinked-parent alias.
+rm -f "$TMP/kg-alias.key" "$TMP/kg-aliasedir"
+mkdir -p "$TMP/kg-alias-real"
+ln -s "$TMP/kg-alias-real" "$TMP/kg-aliasedir"
+if "$BIN" keygen --out "$TMP/kg-alias.key" --pub "$TMP/./kg-alias.key" 2>/dev/null; then
+    fail "keygen accepted the same new output path twice (lexical alias)"
+fi
+[ ! -e "$TMP/kg-alias.key" ] || fail "keygen left output after lexical alias guard"
+if "$BIN" keygen --out "$TMP/kg-alias-real/n.key" --pub "$TMP/kg-aliasedir/n.key" 2>/dev/null; then
+    fail "keygen accepted the same new output path twice (symlinked parent)"
+fi
+[ ! -e "$TMP/kg-alias-real/n.key" ] || fail "keygen left output after symlink parent guard"
 cp "$KEYPASS" "$TMP/guard-kwpass"
 if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$TMP/guard-kwpass" \
         --out "$TMP/./guard-kwpass" --argon2-mem 8192 --argon2-time 1 \

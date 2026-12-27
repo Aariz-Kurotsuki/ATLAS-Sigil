@@ -308,13 +308,15 @@ Open rules:
   with an ML-DSA-65 key (`expected_hybrid_signer`); a v1 identity or a bare
   Ed25519 key is rejected.
 - **Downgrade protection:** when a v2 expected identity is supplied, a legacy
-  Ed25519-only trailer is **refused**, so an attacker cannot strip the
-  ML-DSA-65 half. Legacy trailers are accepted only when the caller supplies
-  the bare 32-byte Ed25519 key in `expected_signer` (an explicit opt-in to
-  classical-only authentication). In the CLI, pass `--allow-legacy-signature`
-  with a v2 `--pub` to accept a legacy trailer; it prints a stderr warning.
-  A full v2 identity passed as `expected_hybrid_signer` always requires the
-  hybrid trailer.
+  Ed25519-only trailer is **refused** by default, so an attacker cannot strip
+  the ML-DSA-65 half. Legacy trailers are accepted only when the caller
+  explicitly opts in: either supply the bare 32-byte Ed25519 key in
+  `expected_signer` (classical-only authentication), or set
+  `allow_legacy_signature` alongside a full `expected_hybrid_signer`. In the
+  CLI, pass `--allow-legacy-signature` with a v2 `--pub` to accept a legacy
+  trailer; it prints a stderr warning. The opt-in widens acceptance: a hybrid
+  trailer is still verified as hybrid (both signatures, embedded keys against
+  the expected identity) and never downgraded to legacy-only checks.
 - The embedded Ed25519 key (and, for hybrid, the embedded ML-DSA-65 key) must
   match the expected identity in constant time; any mismatch is rejected.
 - If both expected-signer fields are supplied and their Ed25519 keys disagree,
@@ -498,8 +500,10 @@ not audited.
 
 - The library API (`sg2_seal_fd`, `sg2_open_fd`) is fd-based. Callers supply
   CSPRNG randomness; the CLI reads from the OS random source. `sg2_open_fd`
-  writes plaintext incrementally to the provided fd, so callers **must**
-  discard it on failure; the CLI always stages output in a temporary file and
+  fails closed on its output: a seekable regular file is truncated back to its
+  starting offset on failure, and non-seekable outputs (pipes/sockets) are
+  staged through an unlinked temporary file and written only after the whole
+  envelope and signature trailer verify. The CLI additionally stages output in a temporary file and
   commits only after full verification.
 - Memory: fixed 1 MiB input and 1 MiB output buffers for chunking, plus
   Argon2id working memory of `m` KiB (8–256 MiB) in seed mode only. Working
@@ -585,9 +589,9 @@ atlas-sigil --help
   private key is tried against every slot). It requires `--pub` for signed
   envelopes and rejects `--pub` on unsigned ones. With a v2 public identity, a legacy Ed25519-only trailer is
   refused by default (downgrade protection); `--allow-legacy-signature`
-  explicitly accepts it with a stderr warning. A v1 public identity only
-  verifies legacy trailers. `--key-passphrase-file` unlocks an encrypted
-  recipient key.
+  explicitly accepts it with a stderr warning while hybrid trailers still
+  verify normally. A v1 public identity only verifies legacy trailers.
+  `--key-passphrase-file` unlocks an encrypted recipient key.
 - `sign` writes hybrid detached signatures for v2 keys (legacy Ed25519-only
   for v1 keys) and accepts `--key-passphrase-file` for an encrypted key.
   `verify` accepts both, but a v2 public identity requires a hybrid signature
@@ -661,8 +665,10 @@ atlas-sigil --help
 - **Downgrade protection is CLI/library policy, not a new wire version.** A
   v2 public identity refuses legacy Ed25519-only trailers and detached
   signatures by default; accepting them requires the explicit
-  `--allow-legacy-signature` CLI flag (or the bare `expected_signer` library
-  field) and gives up post-quantum sender authentication for those messages.
+  `--allow-legacy-signature` CLI flag (or the `allow_legacy_signature` /
+  bare `expected_signer` library opt-in) and gives up post-quantum sender
+  authentication for those messages only. Passing the flag never disables
+  verification of hybrid signatures.
 - **Hedged versus deterministic ML-DSA-65.** The CLI uses hedged ML-DSA-65
   signing with fresh OS randomness for every seal/sign operation; the library
   default is the deterministic variant (`rnd = 0`) unless `sign_mldsa_rnd` is

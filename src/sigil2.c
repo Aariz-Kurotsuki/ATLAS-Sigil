@@ -9,9 +9,11 @@
 #include "sha2.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define SEED_OFF_SALT 14u
@@ -887,6 +889,9 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     int rc = -1, signed_env = 0;
     uint64_t idx;
     uint8_t rec[4], tag[SG2_TAG_SIZE];
+    FILE *stage = NULL;
+    int write_fd = out_fd, rollback_out = 0, wrote_any = 0;
+    off_t start_off = 0;
 
     if (err_out && err_n) err_out[0] = '\0';
     if (!opt) { set_err(err_out, err_n, "internal error: missing options"); return -1; }
@@ -1081,6 +1086,27 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
     }
     if (signed_env) sig_hash_begin(&sh, hdr, hdrlen);
 
+    /* Fail closed on output: a regular seekable file is rolled back to its
+     * starting offset on failure; pipes and other non-seekable outputs receive
+     * plaintext through an unlinked staging file only after the whole
+     * envelope (chunks, signature trailer and EOF) has been verified. */
+    {
+        struct stat outst;
+        int fl = fcntl(out_fd, F_GETFL);
+        if (fstat(out_fd, &outst) == 0 && S_ISREG(outst.st_mode) &&
+            fl >= 0 && !(fl & O_APPEND)) {
+            off_t off = lseek(out_fd, 0, SEEK_CUR);
+            if (off >= 0) { start_off = off; rollback_out = 1; }
+        }
+        if (!rollback_out) {
+            stage = tmpfile();
+            if (!stage || (write_fd = fileno(stage)) < 0) {
+                set_err(err_out, err_n, "cannot create temporary output staging file");
+                goto cleanup;
+            }
+        }
+    }
+
     inbuf = malloc(SG2_CHUNK_SIZE);
     outbuf = malloc(SG2_CHUNK_SIZE);
     if (!inbuf || !outbuf) {
@@ -1127,9 +1153,12 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
             set_err(err_out, err_n, "authentication failed (wrong key, corrupted or truncated envelope)");
             goto cleanup;
         }
-        if (ct_len > 0 && write_full(out_fd, outbuf, ct_len) != 0) {
-            set_err(err_out, err_n, "output write failed");
-            goto cleanup;
+        if (ct_len > 0) {
+            wrote_any = 1;
+            if (write_full(write_fd, outbuf, ct_len) != 0) {
+                set_err(err_out, err_n, "output write failed");
+                goto cleanup;
+            }
         }
         wipe(outbuf, ct_len);
         if (final) break;
@@ -1158,8 +1187,9 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
             /* Downgrade protection: an expected v2 identity (with an ML-DSA-65
              * key) requires a hybrid trailer.  Legacy trailers are accepted only
              * when the caller supplies the bare Ed25519 key in expected_signer
-             * (an explicit opt-in to classical-only authentication). */
-            if (opt->expected_hybrid_signer) {
+             * or sets allow_legacy_signature (an explicit opt-in to also accept
+             * classical-only authentication; hybrid trailers still verify). */
+            if (opt->expected_hybrid_signer && !opt->allow_legacy_signature) {
                 set_err(err_out, err_n,
                         "legacy Ed25519-only trailer refused for v2 expected identity (downgrade protection)");
                 goto cleanup;
@@ -1233,9 +1263,34 @@ int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
             goto cleanup;
         }
     }
+    if (stage) {
+        if (lseek(write_fd, 0, SEEK_SET) == (off_t)-1) {
+            set_err(err_out, err_n, "cannot rewind temporary output staging file");
+            goto cleanup;
+        }
+        for (;;) {
+            ssize_t r = read(write_fd, outbuf, SG2_CHUNK_SIZE);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                set_err(err_out, err_n, "cannot read temporary output staging file");
+                goto cleanup;
+            }
+            if (r == 0) break;
+            if (write_full(out_fd, outbuf, (size_t)r) != 0) {
+                set_err(err_out, err_n, "output write failed");
+                goto cleanup;
+            }
+            wipe(outbuf, (size_t)r);
+        }
+    }
     rc = 0;
 
 cleanup:
+    if (rc != 0 && rollback_out && wrote_any) {
+        (void)ftruncate(out_fd, start_off);
+        (void)lseek(out_fd, start_off, SEEK_SET);
+    }
+    if (stage) fclose(stage);
     if (work) { wipe(work, work_bytes); free(work); }
     if (inbuf) { wipe(inbuf, SG2_CHUNK_SIZE); free(inbuf); }
     if (outbuf) { wipe(outbuf, SG2_CHUNK_SIZE); free(outbuf); }

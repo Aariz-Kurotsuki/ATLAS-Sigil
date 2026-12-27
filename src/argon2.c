@@ -5,6 +5,11 @@
 
 typedef struct { uint64_t v[128]; } a2_block;
 
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 static void store32le(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
     p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
@@ -18,31 +23,41 @@ static void store64le(uint8_t *p, uint64_t v) {
 static int h_prime(uint8_t *out, size_t outlen, const uint8_t *x, size_t xlen) {
     uint8_t lenbuf[4], v[64];
     size_t pos = 0, rem;
+    int rc;
     store32le(lenbuf, (uint32_t)outlen);
     if (outlen <= 64u) {
         sg_blake2b_ctx c;
         if (sg_blake2b_init(&c, outlen, NULL, 0) != 0) return -1;
         sg_blake2b_update(&c, lenbuf, 4u);
         if (xlen) sg_blake2b_update(&c, x, xlen);
-        return sg_blake2b_final(&c, out);
+        rc = sg_blake2b_final(&c, out);
+        wipe(&c, sizeof(c));
+        return rc;
     }
     {
         sg_blake2b_ctx c;
         if (sg_blake2b_init(&c, 64u, NULL, 0) != 0) return -1;
         sg_blake2b_update(&c, lenbuf, 4u);
         if (xlen) sg_blake2b_update(&c, x, xlen);
-        if (sg_blake2b_final(&c, v) != 0) return -1;
+        rc = sg_blake2b_final(&c, v);
+        wipe(&c, sizeof(c));
+        if (rc != 0) { wipe(v, sizeof(v)); return -1; }
     }
     memcpy(out, v, 32u);
     pos = 32u;
     rem = outlen - 32u;
     while (rem > 64u) {
-        if (sg_blake2b(v, 64u, v, 64u, NULL, 0) != 0) return -1;
+        if (sg_blake2b(v, 64u, v, 64u, NULL, 0) != 0) {
+            wipe(v, sizeof(v));
+            return -1;
+        }
         memcpy(out + pos, v, 32u);
         pos += 32u;
         rem -= 32u;
     }
-    return sg_blake2b(out + pos, rem, v, 64u, NULL, 0);
+    rc = sg_blake2b(out + pos, rem, v, 64u, NULL, 0);
+    wipe(v, sizeof(v));
+    return rc;
 }
 
 /* ── Compression function G / P (RFC 9106 §3.5) ─────────────────────────── */
@@ -93,8 +108,8 @@ static void fill_block(const a2_block *prev, const a2_block *ref,
                  w[64], w[65], w[80], w[81], w[96], w[97], w[112], w[113]);
     }
     for (i = 0; i < 128; i++) next->v[i] = tmp.v[i] ^ R.v[i];
-    memset(&R, 0, sizeof(R));
-    memset(&tmp, 0, sizeof(tmp));
+    wipe(&R, sizeof(R));
+    wipe(&tmp, sizeof(tmp));
 }
 
 static void get_block(const uint8_t *mem, uint64_t idx, a2_block *out) {
@@ -150,9 +165,11 @@ static uint32_t index_alpha(uint32_t pass, uint32_t slice, uint32_t index,
 }
 
 uint32_t sg_argon2_valid_m_cost(uint32_t m_cost, uint32_t parallelism) {
+    uint32_t unit;
     if (parallelism == 0 || parallelism > 0xffffffu) return 0;
     if (m_cost < 8u * parallelism) m_cost = 8u * parallelism;
-    return m_cost;
+    unit = 4u * parallelism;
+    return (m_cost / unit) * unit;
 }
 
 int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
@@ -162,7 +179,7 @@ int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
               const uint8_t *ad, size_t adlen,
               uint32_t t_cost, uint32_t m_cost, uint32_t parallelism,
               void *work_mem, size_t work_mem_bytes) {
-    uint8_t h0[64], hdr[24], buf[4], raw[1024];
+    uint8_t h0[64], hdr[24], buf[4], raw[1024], seed[72];
     uint8_t *mem = (uint8_t *)work_mem;
     uint32_t m_prime, lane_length, segment_length;
     uint32_t pass, slice, lane, i;
@@ -193,7 +210,7 @@ int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
     store32le(hdr + 20, type);
     {
         sg_blake2b_ctx c;
-        if (sg_blake2b_init(&c, 64u, NULL, 0) != 0) return -3;
+        if (sg_blake2b_init(&c, 64u, NULL, 0) != 0) { rc = -3; goto done; }
         sg_blake2b_update(&c, hdr, 24u);
         store32le(buf, (uint32_t)pwdlen);
         sg_blake2b_update(&c, buf, 4u);
@@ -207,16 +224,17 @@ int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
         store32le(buf, (uint32_t)adlen);
         sg_blake2b_update(&c, buf, 4u);
         if (adlen) sg_blake2b_update(&c, ad, adlen);
-        if (sg_blake2b_final(&c, h0) != 0) return -3;
+        rc = sg_blake2b_final(&c, h0);
+        wipe(&c, sizeof(c));
+        if (rc != 0) { rc = -3; goto done; }
     }
 
     lane_length = m_prime / parallelism;
     segment_length = lane_length / 4u;
-    if (segment_length == 0) return -1;
+    if (segment_length == 0) { rc = -1; goto done; }
 
     /* First two blocks of each lane, written as raw little-endian blocks. */
     for (lane = 0; lane < parallelism; lane++) {
-        uint8_t seed[72];
         memcpy(seed, h0, 64u);
         store32le(seed + 64, 0u);
         store32le(seed + 68, lane);
@@ -281,6 +299,9 @@ int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
                         fill_block(&prev, &ref, &cur, 1);
                     }
                     put_block(mem, cur_idx, &cur);
+                    wipe(&prev, sizeof(prev));
+                    wipe(&ref, sizeof(ref));
+                    wipe(&cur, sizeof(cur));
                 }
             }
         }
@@ -296,14 +317,15 @@ int sg_argon2(uint32_t type, uint8_t *out, size_t outlen,
         }
         for (j = 0; j < 128u; j++) store64le(raw + 8 * j, acc.v[j]);
         if (h_prime(out, outlen, raw, 1024u) != 0) rc = -3;
-        memset(&acc, 0, sizeof(acc));
-        memset(&tmp, 0, sizeof(tmp));
+        wipe(&acc, sizeof(acc));
+        wipe(&tmp, sizeof(tmp));
     }
 done:
-    memset(h0, 0, sizeof(h0));
-    memset(hdr, 0, sizeof(hdr));
-    memset(buf, 0, sizeof(buf));
-    memset(raw, 0, sizeof(raw));
+    wipe(h0, sizeof(h0));
+    wipe(hdr, sizeof(hdr));
+    wipe(buf, sizeof(buf));
+    wipe(raw, sizeof(raw));
+    wipe(seed, sizeof(seed));
     return rc;
 }
 

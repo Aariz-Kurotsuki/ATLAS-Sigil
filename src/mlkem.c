@@ -3,6 +3,11 @@
 #include "keccak.h"
 #include <string.h>
 
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 #define Q 3329u
 #define N 256u
 #define K 3u
@@ -241,6 +246,10 @@ static void pke_encrypt(uint8_t ct[SG_MLKEM768_CT_BYTES],
     }
     for (j = 0; j < (int)N; j++) v.c[j] = compress_d(v.c[j], DV);
     byte_encode(ct + 320u * K, &v, DV);
+    wipe(t_hat, sizeof(t_hat)); wipe(y, sizeof(y)); wipe(e1, sizeof(e1));
+    wipe(u, sizeof(u)); wipe(&v, sizeof(v)); wipe(&e2, sizeof(e2));
+    wipe(&tmp, sizeof(tmp)); wipe(&mu, sizeof(mu)); wipe(&at, sizeof(at));
+    wipe(rho, sizeof(rho));
 }
 
 static void pke_decrypt(uint8_t m[32], const uint8_t dk_pke[384u * K],
@@ -264,6 +273,8 @@ static void pke_decrypt(uint8_t m[32], const uint8_t dk_pke[384u * K],
     for (j = 0; j < (int)N; j++) w.c[j] = subq(v.c[j], w.c[j]);
     for (j = 0; j < (int)N; j++) w.c[j] = compress_d(w.c[j], 1u);
     byte_encode(m, &w, 1u);
+    wipe(u, sizeof(u)); wipe(s_hat, sizeof(s_hat)); wipe(&v, sizeof(v));
+    wipe(&w, sizeof(w)); wipe(&tmp, sizeof(tmp));
 }
 
 /* ── Public API ──────────────────────────────────────────────────────────── */
@@ -301,6 +312,9 @@ int sg_mlkem768_keygen(uint8_t ek[SG_MLKEM768_EK_BYTES],
     memcpy(dk + 384u * K, ek, SG_MLKEM768_EK_BYTES);
     sg_sha3_256(ek, SG_MLKEM768_EK_BYTES, dk + 384u * K + SG_MLKEM768_EK_BYTES);
     memcpy(dk + 384u * K + SG_MLKEM768_EK_BYTES + 32u, z, 32u);
+    wipe(gin, sizeof(gin)); wipe(gout, sizeof(gout)); wipe(rho, sizeof(rho));
+    wipe(sigma, sizeof(sigma)); wipe(A, sizeof(A)); wipe(s, sizeof(s));
+    wipe(e, sizeof(e)); wipe(t, sizeof(t)); wipe(&tmp, sizeof(tmp));
     return 0;
 }
 
@@ -319,6 +333,8 @@ int sg_mlkem768_encaps(uint8_t ct[SG_MLKEM768_CT_BYTES],
     sg_sha3_512(gin, 64u, gout);
     memcpy(ss, gout, 32u);
     pke_encrypt(ct, ek, m_copy, gout + 32);
+    wipe(gin, sizeof(gin)); wipe(gout, sizeof(gout)); wipe(h_ek, sizeof(h_ek));
+    wipe(m_copy, sizeof(m_copy));
     return 0;
 }
 
@@ -350,5 +366,7 @@ int sg_mlkem768_decaps(uint8_t ss[SG_MLKEM768_SS_BYTES],
         for (i = 0; i < 32; i++)
             ss[i] = (uint8_t)((gout[i] & keep) | (kbar[i] & mask));
     }
+    wipe(m, sizeof(m)); wipe(gin, sizeof(gin)); wipe(gout, sizeof(gout));
+    wipe(ct2, sizeof(ct2)); wipe(jbuf, sizeof(jbuf)); wipe(kbar, sizeof(kbar));
     return 0;
 }

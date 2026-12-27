@@ -347,6 +347,25 @@ int main(void) {
             check_flag("pk y=2 malformed or invalid", rc == 0 || rc == -1);
         }
 
+        /* small-order keys/points must be rejected, including the trivial
+         * identity-key / identity-R / S=0 signature. */
+        {
+            unsigned char ident_pk[32], tsig[64];
+            memset(ident_pk, 0, sizeof(ident_pk));
+            ident_pk[0] = 1;
+            memset(tsig, 0, sizeof(tsig));
+            tsig[0] = 1;
+            check_flag("identity key trivial sig rejected",
+                       sg_ed25519_verify(tsig, msg, 0, ident_pk) == -1);
+            memcpy(badsig, sig, 64);
+            fromhex(badsig, 32, "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a");
+            check_flag("small-order R rejected",
+                       sg_ed25519_verify(badsig, msg, 0, pk) == -1);
+            fromhex(badpk, 32, "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a");
+            check_flag("small-order pk rejected",
+                       sg_ed25519_verify(sig, msg, 0, badpk) == -1);
+        }
+
         /* NULL arguments */
         check_flag("sign NULL sig", sg_ed25519_sign(NULL, msg, 0, sk) == -2);
         check_flag("sign NULL msg", sg_ed25519_sign(badsig, NULL, 0, sk) == -2);

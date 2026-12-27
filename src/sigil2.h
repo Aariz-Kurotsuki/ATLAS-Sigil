@@ -28,7 +28,9 @@
  * context SG2_SIG_CTX_ENVELOPE.  Opening a signed envelope requires the
  * expected signer (the embedded keys are self-asserted): a 32-byte Ed25519 key
  * accepts legacy trailers, a full public identity is required for hybrid
- * trailers.  Nothing is released until every chunk and the signature verifies.
+ * trailers.  Output is fail-closed: on failure a seekable regular output is
+ * truncated back to its starting offset and non-seekable outputs receive
+ * plaintext only after the whole envelope and signature verify.
  *
  * This header does not touch the legacy v0/v0.1 format (engine.h). */
 #ifndef SG_SIGIL2_H
@@ -204,6 +206,10 @@ typedef struct {
     const sg2_public_id *expected_hybrid_signer; /* open: full expected public
                                            identity; required for hybrid
                                            trailers (must have has_mldsa=1). */
+    int allow_legacy_signature;         /* open: accept a legacy Ed25519-only
+                                           trailer even when an expected hybrid
+                                           v2 identity is set (downgrade opt-in).
+                                           Hybrid trailers remain accepted. */
 } sg2_options;
 
 /* Fill an options struct with mode = SG2_MODE_SEED and default Argon2 params. */
@@ -261,10 +267,12 @@ int sg2_seal_fd(int in_fd, int out_fd, const sg2_options *opt,
                 char *err_out, size_t err_n);
 
 /* Streaming open: read one v2 envelope from in_fd until EOF, verify every
- * chunk and the optional signature, writing plaintext to out_fd.  Plaintext
- * already written to out_fd must be discarded by the caller if this returns
- * non-zero (the CLI uses an atomic temporary).  Returns 0 on success, -1 on
- * failure (error text via err_out if non-NULL). */
+ * chunk and the optional signature, writing plaintext to out_fd.  The output
+ * is fail-closed: on failure a seekable regular out_fd is truncated back to
+ * its starting offset, while non-seekable outputs (pipes, sockets) receive
+ * plaintext only after the entire envelope has verified.  Callers that need
+ * crash-atomic replacement should still stage in a temporary file and rename.
+ * Returns 0 on success, -1 on failure (error text via err_out if non-NULL). */
 int sg2_open_fd(int in_fd, int out_fd, const sg2_options *opt,
                 char *err_out, size_t err_n);
 

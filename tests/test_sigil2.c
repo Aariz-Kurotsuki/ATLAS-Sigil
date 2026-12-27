@@ -845,6 +845,43 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
                 check(open_buf(bad, ctlen + 1, &oopt, &pt, &ptlen, err, sizeof err) == -1, "trailing data after trailer rejected");
                 free(bad);
             }
+            /* fail-closed output: nothing remains in a regular output file and
+             * nothing reaches a pipe when verification fails after chunks
+             * were already decrypted. */
+            {
+                int in2 = tmp_fd(), of2 = tmp_fd();
+                uint8_t *got = NULL; size_t gotlen = 0;
+                check(in2 >= 0 && of2 >= 0, "rollback output tmp fds");
+                if (in2 >= 0 && of2 >= 0 && ctlen > 0 &&
+                    write_full(in2, ct, ctlen - 1) == 0 &&
+                    lseek(in2, 0, SEEK_SET) == 0) {
+                    check(sg2_open_fd(in2, of2, &oopt, err, sizeof err) == -1,
+                          "stripped trailer rejected (regular output)");
+                    check(read_all(of2, &got, &gotlen) == 0 && gotlen == 0,
+                          "stripped trailer leaves no plaintext in regular output");
+                }
+                free(got);
+                if (in2 >= 0) close(in2);
+                if (of2 >= 0) close(of2);
+            }
+            {
+                int in2 = tmp_fd(), pfd[2] = {-1, -1};
+                uint8_t pbuf[64];
+                if (in2 >= 0 && ctlen > 0 &&
+                    write_full(in2, ct, ctlen - 1) == 0 &&
+                    lseek(in2, 0, SEEK_SET) == 0) {
+                    check(pipe(pfd) == 0, "pipe created");
+                    if (pfd[0] >= 0) {
+                        check(sg2_open_fd(in2, pfd[1], &oopt, err, sizeof err) == -1,
+                              "stripped trailer rejected (pipe output)");
+                        close(pfd[1]);
+                        check(read(pfd[0], pbuf, sizeof pbuf) == 0,
+                              "stripped trailer leaves no plaintext in pipe output");
+                        close(pfd[0]);
+                    }
+                }
+                if (in2 >= 0) close(in2);
+            }
         }
         free(ct); ct = NULL;
     }

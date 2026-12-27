@@ -13,6 +13,12 @@
 #include "sha2.h"
 #include <string.h>
 
+/* Wipe n bytes through a volatile pointer. */
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 typedef unsigned __int128 u128;
 
 #define FE_MASK ((((uint64_t)1) << 51) - 1)
@@ -282,6 +288,7 @@ static void x25519_scalarmult(uint8_t out[32], const uint8_t scalar[32],
             fe_mul(&a24e, &e, &A24);
             fe_add(&t, &aa, &a24e);
             fe_mul(&z2, &e, &t);
+            wipe(&a24e, sizeof(a24e));
         }
     }
     {
@@ -291,12 +298,13 @@ static void x25519_scalarmult(uint8_t out[32], const uint8_t scalar[32],
     fe_invert(&t, &z2);
     fe_mul(&x2, &x2, &t);
     fe_tobytes(out, &x2);
-    /* wipe scalar copy */
-    {
-        volatile uint8_t *p = k;
-        size_t j;
-        for (j = 0; j < 32; j++) p[j] = 0;
-    }
+    /* wipe scalar copy and secret-derived field intermediates */
+    wipe(k, sizeof(k));
+    wipe(&x1, sizeof(x1)); wipe(&x2, sizeof(x2)); wipe(&z2, sizeof(z2));
+    wipe(&x3, sizeof(x3)); wipe(&z3, sizeof(z3)); wipe(&a, sizeof(a));
+    wipe(&aa, sizeof(aa)); wipe(&b, sizeof(b)); wipe(&bb, sizeof(bb));
+    wipe(&e, sizeof(e)); wipe(&c, sizeof(c)); wipe(&d, sizeof(d));
+    wipe(&da, sizeof(da)); wipe(&cb, sizeof(cb)); wipe(&t, sizeof(t));
 }
 
 void sg_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t u[32]) {
@@ -345,6 +353,7 @@ static void sc_reduce(uint64_t r[4], const uint64_t in[8]) {
         for (i = 0; i < 4; i++) rem[i] = (d[i] & mask) | (rem[i] & ~mask);
     }
     for (i = 0; i < 4; i++) r[i] = rem[i];
+    wipe(rem, sizeof(rem));
 }
 
 static void sc_frombytes(uint64_t x[4], const uint8_t b[32]) {
@@ -402,6 +411,8 @@ static void sc_muladd(uint8_t out[32], const uint8_t a[32], const uint8_t b[32],
     }
     sc_reduce(r, p);
     sc_tobytes(out, r);
+    wipe(A, sizeof(A)); wipe(B, sizeof(B)); wipe(C, sizeof(C));
+    wipe(p, sizeof(p)); wipe(r, sizeof(r));
 }
 
 /* reduce 64-byte little-endian hash modulo L -> 32 LE bytes */
@@ -411,6 +422,7 @@ static void sc_reduce64(uint8_t out[32], const uint8_t h[64]) {
     for (i = 0; i < 8; i++) in[i] = load64le(h + 8 * i);
     sc_reduce(r, in);
     sc_tobytes(out, r);
+    wipe(in, sizeof(in)); wipe(r, sizeof(r));
 }
 
 /* ---- Ed25519 points (extended coordinates X:Y:Z:T) ---- */
@@ -482,6 +494,8 @@ static void ge_scalarmult(ge *r, const uint8_t scalar[32], const ge *A) {
         ge_cswap(&r0, &r1, mask);
     }
     *r = r0;
+    wipe(&r0, sizeof(r0)); wipe(&r1, sizeof(r1));
+    wipe(&sum, sizeof(sum)); wipe(&dbl, sizeof(dbl));
 }
 
 static void ge_encode(uint8_t out[32], const ge *p) {
@@ -493,6 +507,24 @@ static void ge_encode(uint8_t out[32], const ge *p) {
     fe_tobytes(out, &y);
     fe_tobytes(xs, &x);
     out[31] |= (uint8_t)((xs[0] & 1u) << 7);
+    wipe(&zinv, sizeof(zinv)); wipe(&x, sizeof(x)); wipe(&y, sizeof(y));
+    wipe(xs, sizeof(xs));
+}
+
+/* True when [8]P is the identity, i.e. P has small order (including the
+ * identity itself).  Verification rejects such A and R values so the
+ * trivial identity-key/identity-R/S=0 signature is not accepted. */
+static int ge_is_small_order(const ge *p) {
+    static const uint8_t IDENT[32] = { 1 };
+    ge q;
+    uint8_t enc[32];
+    int i, same;
+    q = *p;
+    for (i = 0; i < 3; i++) ge_double(&q, &q);
+    ge_encode(enc, &q);
+    same = (memcmp(enc, IDENT, sizeof enc) == 0);
+    wipe(&q, sizeof(q)); wipe(enc, sizeof(enc));
+    return same;
 }
 
 /* Returns 0 if y (low 255 bits of s) is < p, -1 otherwise. */
@@ -564,12 +596,6 @@ static int ge_decode(ge *r, const uint8_t s[32]) {
 
 /* ---- Ed25519 key derivation / signing / verification ---- */
 
-/* Wipe n bytes through a volatile pointer. */
-static void wipe(void *p, size_t n) {
-    volatile uint8_t *v = (volatile uint8_t *)p;
-    while (n--) *v++ = 0;
-}
-
 void sg_ed25519_public_key(uint8_t pk[32], const uint8_t seed[32]) {
     uint8_t h[64], a[32];
     ge A;
@@ -579,6 +605,7 @@ void sg_ed25519_public_key(uint8_t pk[32], const uint8_t seed[32]) {
     a[0] &= 248; a[31] &= 63; a[31] |= 64; /* clamp (RFC 8032 §5.1.5) */
     ge_scalarmult(&A, a, &(ge){ FE_BX, FE_BY, FE_ONE, FE_BT });
     ge_encode(pk, &A);
+    wipe(&A, sizeof(A));
     wipe(h, sizeof(h));
     wipe(a, sizeof(a));
 }
@@ -634,6 +661,12 @@ int sg_ed25519_sign(uint8_t sig[64], const void *msg, size_t msglen,
     wipe(r, sizeof(r));
     wipe(kh, sizeof(kh));
     wipe(k, sizeof(k));
+    wipe(&ctx, sizeof(ctx));
+    wipe(&A, sizeof(A));
+    wipe(&R, sizeof(R));
+    wipe(Aenc, sizeof(Aenc));
+    wipe(Renc, sizeof(Renc));
+    wipe(S, sizeof(S));
     return 0;
 }
 
@@ -650,6 +683,7 @@ int sg_ed25519_verify(const uint8_t sig[64], const void *msg, size_t msglen,
     if (!sc_below_L(sig + 32)) return -1;
     if (ge_decode(&A, pk) != 0) return -1;
     if (ge_decode(&R, sig) != 0) return -1;
+    if (ge_is_small_order(&A) || ge_is_small_order(&R)) return -1;
 
     /* k = SHA-512(R || A || msg) mod L */
     sg_sha512_init(&ctx);

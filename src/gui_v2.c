@@ -774,7 +774,7 @@ static void on_open(GtkButton *btn, gpointer data) {
     sg2_public_id signer_pub;
     sg2_options opt;
     SgUiOut out = {NULL, NULL, -1};
-    int in_fd = -1, rc = -1, retry_legacy = 0;
+    int in_fd = -1, rc = -1;
     uint8_t pass[SG2_PASSPHRASE_MAX];
     size_t pass_len = 0;
 
@@ -818,11 +818,11 @@ static void on_open(GtkButton *btn, gpointer data) {
             gboolean allow_legacy = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui->open_allow_legacy_check));
             opt.expected_signer = signer_pub.ed_pub;
             if (signer_pub.has_mldsa) {
-                /* First require the hybrid trailer; with allow-legacy checked we
-                 * fall back below to the bare Ed25519 key so legacy trailers are
-                 * accepted too (a hybrid trailer succeeds on the first attempt). */
+                /* Require the hybrid trailer by default; allow-legacy widens
+                 * acceptance to legacy Ed25519-only trailers without disabling
+                 * hybrid verification. */
                 opt.expected_hybrid_signer = &signer_pub;
-                if (allow_legacy) retry_legacy = 1;
+                if (allow_legacy) opt.allow_legacy_signature = 1;
             }
         }
     } else {
@@ -839,22 +839,8 @@ static void on_open(GtkButton *btn, gpointer data) {
     if (sgui_out_open(&out, out_path, 0600, err, sizeof err) != 0) goto cleanup;
     err[0] = 0;
     if (sg2_open_fd(in_fd, out.fd, &opt, err, sizeof err) != 0) {
-        if (retry_legacy && strstr(err, "legacy Ed25519-only trailer refused") != NULL) {
-            if (lseek(in_fd, 0, SEEK_SET) != 0 ||
-                lseek(out.fd, 0, SEEK_SET) != 0 || ftruncate(out.fd, 0) != 0) {
-                snprintf(err, sizeof err, "Cannot rewind input for legacy-signature retry: %s", strerror(errno));
-                goto cleanup;
-            }
-            opt.expected_hybrid_signer = NULL;
-            err[0] = 0;
-            if (sg2_open_fd(in_fd, out.fd, &opt, err, sizeof err) != 0) {
-                if (!err[0]) snprintf(err, sizeof err, "Open failed (I/O error).");
-                goto cleanup;
-            }
-        } else {
-            if (!err[0]) snprintf(err, sizeof err, "Open failed (I/O error).");
-            goto cleanup;
-        }
+        if (!err[0]) snprintf(err, sizeof err, "Open failed (I/O error).");
+        goto cleanup;
     }
     if (sgui_out_commit(&out, err, sizeof err) != 0) goto cleanup;
     rc = 0;

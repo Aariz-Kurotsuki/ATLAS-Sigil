@@ -2,6 +2,11 @@
 #include "chacha.h"
 #include <string.h>
 
+static void wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+
 #define ROTL32(v, n) ((uint32_t)(((v) << (n)) | ((v) >> (32 - (n)))))
 #define ROTL64(v, n) ((uint64_t)(((v) << (n)) | ((v) >> (64 - (n)))))
 
@@ -63,7 +68,9 @@ void sg_chacha20_block(const uint8_t key[32], uint32_t counter,
         memcpy(w, x, sizeof(w));
         rounds20(w);
         for (i = 0; i < 16; i++) store32le(out + 4 * i, w[i] + x[i]);
+        wipe(w, sizeof(w));
     }
+    wipe(x, sizeof(x));
 }
 
 int sg_chacha20_xor(const uint8_t key[32], uint32_t counter,
@@ -89,6 +96,7 @@ int sg_chacha20_xor(const uint8_t key[32], uint32_t counter,
         off += n;
         counter++;
     }
+    wipe(block, sizeof(block));
     return 0;
 }
 
@@ -102,6 +110,7 @@ void sg_hchacha20(const uint8_t key[32], const uint8_t nonce[16], uint8_t out[32
     rounds20(x);
     for (i = 0; i < 4; i++) store32le(out + 4 * i, x[i]);
     for (i = 0; i < 4; i++) store32le(out + 16 + 4 * i, x[12 + i]);
+    wipe(x, sizeof(x));
 }
 
 /* ── Poly1305 (5 x 26-bit limb arithmetic) ─────────────────────────────── */
@@ -232,6 +241,7 @@ void sg_poly1305(const uint8_t key[32], const uint8_t *msg, size_t len, uint8_t 
     poly_init(&st, key);
     if (msg && len) poly_update(&st, msg, len);
     poly_finish(&st, tag);
+    wipe(&st, sizeof(st));
 }
 
 static int ct_equal(const uint8_t *a, const uint8_t *b, size_t n) {
@@ -246,9 +256,12 @@ static int ct_equal(const uint8_t *a, const uint8_t *b, size_t n) {
 int sg_poly1305_verify(const uint8_t key[32], const uint8_t *msg, size_t len,
                        const uint8_t tag[16]) {
     uint8_t want[16];
+    int rc;
     if (!key || !tag) return -1;
     sg_poly1305(key, msg, len, want);
-    return ct_equal(want, tag, 16u) ? 0 : -1;
+    rc = ct_equal(want, tag, 16u) ? 0 : -1;
+    wipe(want, sizeof(want));
+    return rc;
 }
 
 /* ── AEAD ──────────────────────────────────────────────────────────────── */
@@ -274,6 +287,9 @@ static void aead_tag(const uint8_t key[32], const uint8_t nonce[12],
     store64le(lens + 8, (uint64_t)ctlen);
     poly_update(&st, lens, 16u);
     poly_finish(&st, tag);
+    wipe(otk, sizeof(otk));
+    wipe(lens, sizeof(lens));
+    wipe(&st, sizeof(st));
 }
 
 int sg_chacha20_poly1305_seal(const uint8_t key[32], const uint8_t nonce[12],
@@ -297,7 +313,11 @@ int sg_chacha20_poly1305_open(const uint8_t key[32], const uint8_t nonce[12],
     if (!key || !nonce || !tag) return -2;
     if ((aadlen && !aad) || (ctlen && (!ct || !pt))) return -2;
     aead_tag(key, nonce, aad, aadlen, ct, ctlen, want);
-    if (!ct_equal(want, tag, 16u)) return -1;      /* fail closed, pt untouched */
+    if (!ct_equal(want, tag, 16u)) {                /* fail closed, pt untouched */
+        wipe(want, sizeof(want));
+        return -1;
+    }
+    wipe(want, sizeof(want));
     if (ctlen) {
         if (sg_chacha20_xor(key, 1u, nonce, ct, pt, ctlen) != 0) return -2;
     }
@@ -314,10 +334,14 @@ int sg_xchacha20_poly1305_seal(const uint8_t key[32], const uint8_t nonce[24],
                                const uint8_t *pt, size_t ptlen,
                                uint8_t *ct, uint8_t tag[16]) {
     uint8_t sub[32], n12[12];
+    int rc;
     if (!key || !nonce || !tag) return -2;
     sg_hchacha20(key, nonce, sub);
     xnonce(nonce, n12);
-    return sg_chacha20_poly1305_seal(sub, n12, aad, aadlen, pt, ptlen, ct, tag);
+    rc = sg_chacha20_poly1305_seal(sub, n12, aad, aadlen, pt, ptlen, ct, tag);
+    wipe(sub, sizeof(sub));
+    wipe(n12, sizeof(n12));
+    return rc;
 }
 
 int sg_xchacha20_poly1305_open(const uint8_t key[32], const uint8_t nonce[24],
@@ -325,8 +349,12 @@ int sg_xchacha20_poly1305_open(const uint8_t key[32], const uint8_t nonce[24],
                                const uint8_t *ct, size_t ctlen,
                                const uint8_t tag[16], uint8_t *pt) {
     uint8_t sub[32], n12[12];
+    int rc;
     if (!key || !nonce || !tag) return -2;
     sg_hchacha20(key, nonce, sub);
     xnonce(nonce, n12);
-    return sg_chacha20_poly1305_open(sub, n12, aad, aadlen, ct, ctlen, tag, pt);
+    rc = sg_chacha20_poly1305_open(sub, n12, aad, aadlen, ct, ctlen, tag, pt);
+    wipe(sub, sizeof(sub));
+    wipe(n12, sizeof(n12));
+    return rc;
 }

@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 /* gui.c — ATLAS-Sigil desktop shell, cyber backdrop/animation, shared
  * widgets and the legacy v0.1 Encrypt/Decrypt flow.
  *
@@ -11,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -587,12 +589,44 @@ int sgui_read_prefix(const char *path, size_t cap, uint8_t **data_out,
     return 0;
 }
 
+static gboolean sgui_canonical_target(const char *path, char *out, size_t out_n) {
+    if (!path || !*path) return FALSE;
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    if (!*base) return FALSE;
+    char dir[PATH_MAX];
+    if (!slash) {
+        g_snprintf(dir, sizeof dir, ".");
+    } else if (slash == path) {
+        g_snprintf(dir, sizeof dir, "/");
+    } else {
+        size_t dlen = (size_t)(slash - path);
+        if (dlen >= sizeof dir) return FALSE;
+        memcpy(dir, path, dlen);
+        dir[dlen] = '\0';
+    }
+    char resolved[PATH_MAX];
+    if (!realpath(dir, resolved)) return FALSE;
+    int r;
+    if (strcmp(resolved, "/") == 0) r = g_snprintf(out, out_n, "/%s", base);
+    else r = g_snprintf(out, out_n, "%s/%s", resolved, base);
+    return r >= 0 && (size_t)r < out_n;
+}
+
+/* Same rules as the CLI: existing files compare by device/inode, while
+ * not-yet-created outputs compare by canonical parent directory + basename. */
 gboolean sgui_paths_collide(const char *a, const char *b) {
     if (!a || !b || !*a || !*b) return FALSE;
     if (strcmp(a, b) == 0) return TRUE;
     struct stat sa, sb;
-    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return FALSE;
-    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    char ca[PATH_MAX], cb[PATH_MAX];
+    if (sgui_canonical_target(a, ca, sizeof ca) &&
+        sgui_canonical_target(b, cb, sizeof cb) &&
+        strcmp(ca, cb) == 0)
+        return TRUE;
+    return FALSE;
 }
 
 gboolean sgui_confirm_overwrite(SigilUi *ui, const char *path) {

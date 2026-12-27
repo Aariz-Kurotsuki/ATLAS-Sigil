@@ -718,3 +718,34 @@ otherwise keep status current without pushing.
   Seal/Open, GUI Open's allow-legacy retry path, file chooser dialogs, small-window layout.
 - Docs updated: README Desktop app, docs/SPEC.md §5.6/§5.6.1 and §6 summary, docs/CRYPTO.md GUI
   limit bullet. Committed locally; nothing pushed.
+
+
+## Red-team review fixes (2026-12-27 evening +06)
+- Scope: independent read-only subagent reviews of the primitives (F1-F8) and the v2 envelope,
+  plus a manual parent audit of CLI/GUI path-collision guards. No Critical or High primitive
+  findings; all primitives matched the Python/OpenSSL/PyNaCl cross-checks.
+- Primitive fixes: volatile secret wiping on all return paths (`chacha.c`, `curve25519.c`,
+  `mlkem.c`, `mldsa.c`, `argon2.c`); Argon2 `valid_m_cost` clamps to `8p` and rounds down to a
+  multiple of `4p`; Ed25519 verification rejects small-order A/R (identity-key trivial
+  signature); BLAKE2b buffer-overflow guard fixed to `len > 128 - buflen`.
+- Envelope fixes: `sg2_open_fd` is fail-closed on output (regular seekable files roll back to
+  their starting offset on failure; pipes/sockets stage through an unlinked `tmpfile()` until
+  the whole envelope and trailer verify). `sg2_options.allow_legacy_signature` makes
+  `--allow-legacy-signature` widen acceptance to legacy trailers without disabling hybrid
+  verification; CLI `open` and GUI Open use it (the GUI retry path was removed).
+- Path safety: CLI `canonical_target_path`/`paths_collide` and GUI `sgui_canonical_target`/
+  `sgui_paths_collide` compare canonical parent directory + basename for not-yet-created
+  outputs, closing keygen/write-over-key alias holes (`dir/new.key` vs `dir/./new.key`).
+- Regression tests: `tests/test_curve.c` (small-order/identity rejection), `tests/test_argon2.c`
+  (`valid_m_cost` cases), `tests/test_sigil2.c` (stripped-trailer fail-closed regular and pipe
+  outputs), `tests/test_v2_cli.sh` (keygen alias collisions; hybrid open with
+  `--allow-legacy-signature`).
+- Verification (2026-12-27 evening +06): `make atlas-sigil atlas-sigil-gui` warning-free;
+  `make test` ALL PASS (curve 100/0, argon2 26/0, sigil2 336/0, fuzz 432/0, CLI, legacy, v2 CLI,
+  GUI argument tests); `make sanitize` ALL PASS with ASan/UBSan (GUI argument test skipped as
+  the GUI is not built in sanitize), then normal binaries rebuilt warning-free.
+- Honest gaps: no independent CLI/GUI subagent report (the agent failed on capacity; parent
+  audited manually); status remains "not audited". External browser review requests were sent
+  to ChatGPT and Claude with the source archive; results pending at checkpoint time.
+- Docs: SPEC, CRYPTO, ROADMAP and HARDENING updated for `allow_legacy_signature`, fail-closed
+  output and verification numbers. Bloom-X untouched (still at fc8a842).

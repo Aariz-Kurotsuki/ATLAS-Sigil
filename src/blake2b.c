@@ -85,7 +85,7 @@ void sg_blake2b_update(sg_blake2b_ctx *c, const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
     size_t fill;
     if (!c || (!p && len != 0) || len == 0) return;
-    if (c->buflen + len > 128u) {
+    if (len > 128u - c->buflen) {
         fill = 128u - c->buflen;
         memcpy(c->buf + c->buflen, p, fill);
         c->t[0] += 128u;

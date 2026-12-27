@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "codec.h"
 #include "engine.h"
 #include "sigil2.h"
@@ -149,16 +149,51 @@ static int mkdir_p(const char *path) {
     return 0;
 }
 
+/* Resolve the parent directory of a target path so two not-yet-created
+ * outputs such as "dir/new.key" and "dir/./new.key" (or a symlinked parent
+ * directory) compare equal.  The final component is kept verbatim because
+ * the output itself does not exist yet. */
+static int canonical_target_path(const char *path, char *out, size_t out_n) {
+    if (!path || !*path) return -1;
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    if (!*base) return -1;
+    char dir[PATH_MAX];
+    if (!slash) {
+        snprintf(dir, sizeof dir, ".");
+    } else if (slash == path) {
+        snprintf(dir, sizeof dir, "/");
+    } else {
+        size_t dlen = (size_t)(slash - path);
+        if (dlen >= sizeof dir) return -1;
+        memcpy(dir, path, dlen);
+        dir[dlen] = '\0';
+    }
+    char resolved[PATH_MAX];
+    if (!realpath(dir, resolved)) return -1;
+    int r;
+    if (strcmp(resolved, "/") == 0) r = snprintf(out, out_n, "/%s", base);
+    else r = snprintf(out, out_n, "%s/%s", resolved, base);
+    return (r >= 0 && (size_t)r < out_n) ? 0 : -1;
+}
+
 /* True when two path arguments can name the same file.  Uses string equality
- * first (covers not-yet-created outputs) and falls back to device/inode
- * comparison so aliases such as "./key" or symlinks are also caught.  "-"
- * (stdout/stdin) and missing paths never collide here. */
+ * first, then device/inode comparison for existing files (covering aliases
+ * such as "./key", hard links and symlinks), and finally canonical parent
+ * directories for outputs that do not exist yet.  "-" (stdout/stdin) never
+ * collides here. */
 static int paths_collide(const char *a, const char *b) {
     if (!a || !b || strcmp(a, "-") == 0 || strcmp(b, "-") == 0) return 0;
     if (strcmp(a, b) == 0) return 1;
     struct stat sa, sb;
-    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
-    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    if (stat(a, &sa) == 0 && stat(b, &sb) == 0)
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    char ca[PATH_MAX], cb[PATH_MAX];
+    if (canonical_target_path(a, ca, sizeof ca) == 0 &&
+        canonical_target_path(b, cb, sizeof cb) == 0 &&
+        strcmp(ca, cb) == 0)
+        return 1;
+    return 0;
 }
 
 static int write_all(int fd, const void *buf, size_t n) {
@@ -1390,10 +1425,12 @@ static int cmd_open(int argc, char **argv) {
         if (pub_path) {
             if (load_public_id("expected signer public key", pub_path, &signer_pub) != 0) goto cleanup;
             opt.expected_signer = signer_pub.ed_pub;
-            if (signer_pub.has_mldsa && !allow_legacy_sig) {
+            if (signer_pub.has_mldsa) {
                 opt.expected_hybrid_signer = &signer_pub;
-            } else if (signer_pub.has_mldsa) {
-                fprintf(stderr, "atlas-sigil: warning: accepting legacy Ed25519-only signatures for a v2 public identity (--allow-legacy-signature)\n");
+                if (allow_legacy_sig) {
+                    opt.allow_legacy_signature = 1;
+                    fprintf(stderr, "atlas-sigil: warning: accepting legacy Ed25519-only signatures for a v2 public identity (--allow-legacy-signature)\n");
+                }
             }
         }
     }

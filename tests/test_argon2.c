@@ -88,6 +88,12 @@ int main(void) {
         (void)sentinel;
     }
 
+    /* valid_m_cost: clamp to 8*p and round down to a multiple of 4*p */
+    if (sg_argon2_valid_m_cost(100, 3) == 96) g_pass++; else { g_fail++; printf("  FAIL valid_m_cost (100,3)\n"); }
+    if (sg_argon2_valid_m_cost(8, 1) == 8) g_pass++; else { g_fail++; printf("  FAIL valid_m_cost (8,1)\n"); }
+    if (sg_argon2_valid_m_cost(1, 2) == 16) g_pass++; else { g_fail++; printf("  FAIL valid_m_cost (1,2)\n"); }
+    if (sg_argon2_valid_m_cost(100, 0) == 0) g_pass++; else { g_fail++; printf("  FAIL valid_m_cost p=0\n"); }
+
     printf("argon2 tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

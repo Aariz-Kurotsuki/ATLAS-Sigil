@@ -134,6 +134,11 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   (sigil2 284, fuzz 312, mldsa65 67 incl. 17 official ACVP sample vectors, mlkem768 17 incl. 7
   official ACVP vectors, curve 97, all primitive/CLI/legacy/v2 CLI/GUI argument checks; GUI
   skipped under sanitizers as before). No sanitizer diagnostics or leaks were reported.
+- **Red-team review re-check (2026-12-27 evening +06):** after the primitive and envelope
+  fixes, `make test` and `make sanitize` (ASan/UBSan) both pass with sigil2 336/0,
+  fuzz 432/0, curve 100/0, argon2 26/0 and all CLI/legacy/v2 CLI checks (GUI argument tests
+  skipped under sanitizers); normal release binaries were rebuilt warning-free afterwards.
+  See docs/NIGHT_CHECKPOINT.md "Red-team review fixes" for the finding list.
 - **Static analysis (07:10 +06):** `gcc -fanalyzer` and `clang --analyze` on the modified
   `src/sigil2.c` and `src/main.c` were clean (exit 0, no warnings). The other sources were not
   re-run through the analyzers at M16.
@@ -144,7 +149,9 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
     adds 9 bytes for the chunk length/final fields.
   - The per-slot wrap AAD is built by copying the complete header and zeroing every
     `wrapped_ck`/`tag` field, identically on seal and open; wrapped-key tags and chunk tags are
-    verified before plaintext is released (AEAD open checks its tag before writing plaintext).
+    verified before plaintext is released (AEAD open checks its tag before writing plaintext);
+    later failures (truncated/corrupt chunk, bad or missing signature trailer, trailing data)
+    roll back a seekable regular output or discard the unlinked staging file used for pipes.
   - Seal random input is checked against `32 + 64*n`; all slots' `epk` and ML-KEM ciphertexts are
     staged before wrapping so the AAD is complete. Per-slot shared secrets and the unwrapped key
     attempt are wiped after every try, including failed slots; low-order X25519 slots are skipped
