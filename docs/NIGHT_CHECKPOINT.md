@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 08:39
+Updated: 2026-12-27 08:52
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -648,8 +648,30 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   static analyzers were clean at 07:45 +06. Nothing pushed.
 - Verification (2026-12-27 08:39 +06): 500-iteration fuzz soak as above; docs-only edits, so no rebuild.
 
+## M16.13 follow-up (keyfile ASKE bounds + exact error messages, 2026-12-27 08:52 +06)
+- Extended `tests/test_sigil2.c` `test_keyfiles()`, 10 new checks -> **330 passed, 0 failed**:
+  - `sg2_keyfile_unwrap` rejects m=8191 (one below min) and m=262145 (above max), t=65, p=17
+    with exact `"invalid Argon2id parameters in key file"`; 257-byte passphrase rejected with
+    exact `"passphrase must be 16-256 bytes"`;
+  - `sg2_keyfile_wrap` rejects m=262145, t=65, p=0, p=17 with exact
+    `"invalid Argon2id parameters"`; 257-byte passphrase rejected with exact
+    `"passphrase must be 16-256 bytes"`;
+  - existing keyfile failure checks now assert exact messages: short/long input and bad magic
+    `"not a valid encrypted key file"`, bad version `"unsupported encrypted key file version"`,
+    low/excessive m and zero t/p `"invalid Argon2id parameters in key file"`, short passphrase
+    `"passphrase must be 16-256 bytes"`, wrong passphrase and salt/nonce/ciphertext/tag tamper
+    `"wrong passphrase or corrupted key file"`, v1 identity
+    `"only v2 identities can be encrypted"`, wrap low m/zero t `"invalid Argon2id parameters"`,
+    and NULL output/secret/passphrase `"invalid argument"`.
+- Updated README and CRYPTO test tables (320 -> 330) and HARDENING §6. No `src/` changes.
+- Verification (2026-12-27 08:52 +06): `./tests/test_sigil2` 330/0; `make test` ALL PASS (sigil2 330, fuzz
+  432, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy
+  CLI/sigil, v2 CLI, GUI argument tests); `make sanitize` ALL PASS, 0 diagnostics; release
+  rebuilt warning-free (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`); static analyzers not
+  rerun (no `src/` changes). Committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.12 are complete (v0.9.0, library tests 320, fuzz soak
+M0–M16 plus all follow-ups through M16.13 are complete (v0.9.0, library tests 330, fuzz soak
 3652/0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never
 push. Before the user returns, only a final clean-tree/version check or a genuinely valuable
 small gap remains; otherwise record status truthfully without NIGHT_DONE and wait for the next

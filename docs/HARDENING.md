@@ -203,5 +203,14 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   and fail only at the missing chunk; and asserts exact `"passphrase must be 16-256 bytes"` for
   15-byte, 257-byte and missing passphrases after header validation. Header layout per
   `src/sigil2.c`: fixed(14) || salt(16) || m(8) || t(4) || p(4) = 46 bytes.
+- **Keyfile (ASKE) bounds and exact errors (post-M16.13):** `tests/test_sigil2.c`
+  `test_keyfiles()` now adds upper/lower Argon2id bounds for `sg2_keyfile_unwrap` (m=8191 /
+  262145, t=65, p=17) and `sg2_keyfile_wrap` (m=262145, t=65, p=0, p=17), 257-byte passphrase
+  rejection on wrap and unwrap, and asserts exact messages across all existing keyfile failure
+  paths: `"not a valid encrypted key file"` (short/long/bad magic), `"unsupported encrypted key
+  file version"`, `"invalid Argon2id parameters in key file"`, `"invalid Argon2id parameters"`,
+  `"passphrase must be 16-256 bytes"`, `"wrong passphrase or corrupted key file"` (wrong
+  passphrase and salt/nonce/ciphertext/tag tamper), `"only v2 identities can be encrypted"`, and
+  `"invalid argument"` (NULL output/secret/passphrase).
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

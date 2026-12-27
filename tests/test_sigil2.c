@@ -120,6 +120,7 @@ static void test_keyfiles(const sg2_secret_id *sec, const sg2_public_id *pub) {
     const size_t passlen = sizeof pass - 1u, wronglen = sizeof wrong - 1u;
     uint8_t rnd[SG2_KEYFILE_RANDOM_SIZE], rnd2[SG2_KEYFILE_RANDOM_SIZE];
     uint8_t w1[SG2_KEYFILE_SIZE], w2[SG2_KEYFILE_SIZE], tmp[SG2_KEYFILE_SIZE];
+    uint8_t longpass[257];
     sg2_secret_id out, v1;
     sg2_public_id derived;
     char err[160];
@@ -129,6 +130,7 @@ static void test_keyfiles(const sg2_secret_id *sec, const sg2_public_id *pub) {
         rnd[i] = (uint8_t)(0x30 + i);
         rnd2[i] = (uint8_t)(0x70 + i);
     }
+    memset(longpass, 'p', sizeof longpass);
     memset(&out, 0x55, sizeof out);
     check(sg2_keyfile_is_encrypted(NULL, 0) == 0, "keyfile NULL not encrypted");
     check(sg2_keyfile_is_encrypted(w1, 0) == 0, "keyfile short not encrypted");
@@ -163,45 +165,98 @@ static void test_keyfiles(const sg2_secret_id *sec, const sg2_public_id *pub) {
     check(sg2_keyfile_unwrap(&out, w1, sizeof w1, wrong, wronglen,
                              err, sizeof err) == -1 &&
           out.has_mldsa == 0 && out.ed_seed[0] == 0 &&
-          out.mldsa_seed[0] == 0, "keyfile wrong passphrase rejected and zeroed");
+          out.mldsa_seed[0] == 0 &&
+          strcmp(err, "wrong passphrase or corrupted key file") == 0,
+          "keyfile wrong passphrase rejected and zeroed");
     check(sg2_keyfile_unwrap(&out, w1, sizeof w1 - 1u, pass, passlen,
-                             err, sizeof err) == -1, "keyfile short input rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "not a valid encrypted key file") == 0,
+          "keyfile short input rejected");
     check(sg2_keyfile_unwrap(&out, w1, sizeof w1 + 1u, pass, passlen,
-                             err, sizeof err) == -1, "keyfile long input rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "not a valid encrypted key file") == 0,
+          "keyfile long input rejected");
     check(sg2_keyfile_unwrap(&out, w1, sizeof w1, shortpass, sizeof shortpass - 1u,
-                             err, sizeof err) == -1, "keyfile short passphrase rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "passphrase must be 16-256 bytes") == 0,
+          "keyfile short passphrase rejected");
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1, longpass, sizeof longpass,
+                             err, sizeof err) == -1 &&
+          strcmp(err, "passphrase must be 16-256 bytes") == 0,
+          "keyfile 257-byte passphrase rejected");
 
     memcpy(tmp, w1, sizeof tmp); tmp[0] ^= 1u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile bad magic rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "not a valid encrypted key file") == 0,
+          "keyfile bad magic rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[4] = 2u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile bad version rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "unsupported encrypted key file version") == 0,
+          "keyfile bad version rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[5] = 0x00; tmp[6] = 0x10; /* 4096 KiB */
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile low m rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile low m rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[5] = 0xff; tmp[6] = 0x1f; /* 8191 KiB */
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile m one below min rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[5] = 0x01; tmp[6] = 0x00; tmp[7] = 0x04;
+    tmp[8] = 0x00; /* 262145 KiB */
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile m above max rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[5] = tmp[6] = tmp[7] = tmp[8] = 0xff;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile excessive m rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile excessive m rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[9] = 0u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile zero t rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile zero t rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[9] = (uint8_t)(SG2_ARGON_T_MAX + 1u);
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile t above max rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[13] = 0u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile zero p rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile zero p rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[13] = (uint8_t)(SG2_ARGON_P_MAX + 1u);
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters in key file") == 0,
+          "keyfile p above max rejected");
 
     memcpy(tmp, w1, sizeof tmp); tmp[17] ^= 1u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile salt tamper rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "wrong passphrase or corrupted key file") == 0,
+          "keyfile salt tamper rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[33] ^= 1u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile nonce tamper rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "wrong passphrase or corrupted key file") == 0,
+          "keyfile nonce tamper rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[SG2_KEYFILE_HDR_SIZE] ^= 1u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile ciphertext tamper rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "wrong passphrase or corrupted key file") == 0,
+          "keyfile ciphertext tamper rejected");
     memcpy(tmp, w1, sizeof tmp); tmp[sizeof tmp - 1u] ^= 1u;
     check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
-                             err, sizeof err) == -1, "keyfile tag tamper rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "wrong passphrase or corrupted key file") == 0,
+          "keyfile tag tamper rejected");
 
     check(sg2_keyfile_unwrap(&out, w1, sizeof w1, pass, passlen,
                              err, sizeof err) == 0 &&
@@ -214,21 +269,53 @@ static void test_keyfiles(const sg2_secret_id *sec, const sg2_public_id *pub) {
     v1.has_mldsa = 0;
     memset(v1.mldsa_seed, 0, sizeof v1.mldsa_seed);
     check(sg2_keyfile_wrap(w2, &v1, pass, passlen, 8192u, 1u, 1u, rnd,
-                           err, sizeof err) == -1, "keyfile rejects v1 identity");
+                           err, sizeof err) == -1 &&
+          strcmp(err, "only v2 identities can be encrypted") == 0,
+          "keyfile rejects v1 identity");
     check(sg2_keyfile_wrap(w2, sec, shortpass, sizeof shortpass - 1u,
-                           8192u, 1u, 1u, rnd, err, sizeof err) == -1,
+                           8192u, 1u, 1u, rnd, err, sizeof err) == -1 &&
+          strcmp(err, "passphrase must be 16-256 bytes") == 0,
           "keyfile wrap short passphrase rejected");
+    check(sg2_keyfile_wrap(w2, sec, longpass, sizeof longpass,
+                           8192u, 1u, 1u, rnd, err, sizeof err) == -1 &&
+          strcmp(err, "passphrase must be 16-256 bytes") == 0,
+          "keyfile wrap 257-byte passphrase rejected");
     check(sg2_keyfile_wrap(w2, sec, pass, passlen, 4096u, 1u, 1u, rnd,
-                           err, sizeof err) == -1, "keyfile wrap low m rejected");
+                           err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters") == 0,
+          "keyfile wrap low m rejected");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, SG2_ARGON_M_MAX_KIB + 1u,
+                           1u, 1u, rnd, err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters") == 0,
+          "keyfile wrap m above max rejected");
     check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, 0u, 1u, rnd,
-                           err, sizeof err) == -1, "keyfile wrap zero t rejected");
+                           err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters") == 0,
+          "keyfile wrap zero t rejected");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, SG2_ARGON_T_MAX + 1u,
+                           1u, rnd, err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters") == 0,
+          "keyfile wrap t above max rejected");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, 1u, 0u, rnd,
+                           err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters") == 0,
+          "keyfile wrap zero p rejected");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, 1u,
+                           SG2_ARGON_P_MAX + 1u, rnd, err, sizeof err) == -1 &&
+          strcmp(err, "invalid Argon2id parameters") == 0,
+          "keyfile wrap p above max rejected");
     check(sg2_keyfile_wrap(NULL, sec, pass, passlen, 8192u, 1u, 1u, rnd,
-                           err, sizeof err) == -1 && w2[0] == 0,
+                           err, sizeof err) == -1 && w2[0] == 0 &&
+          strcmp(err, "invalid argument") == 0,
           "keyfile wrap invalid args rejected");
     check(sg2_keyfile_unwrap(NULL, w1, sizeof w1, pass, passlen,
-                             err, sizeof err) == -1, "keyfile unwrap NULL sec rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid argument") == 0,
+          "keyfile unwrap NULL sec rejected");
     check(sg2_keyfile_unwrap(&out, w1, sizeof w1, NULL, passlen,
-                             err, sizeof err) == -1, "keyfile unwrap NULL pass rejected");
+                             err, sizeof err) == -1 &&
+          strcmp(err, "invalid argument") == 0,
+          "keyfile unwrap NULL pass rejected");
 }
 
 /* --- identity tests --- */
