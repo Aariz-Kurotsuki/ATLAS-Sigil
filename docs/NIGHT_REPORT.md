@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:10 +0600 with M11–M16)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:14 +0600 with M11–M16 and the multi-recipient fuzz extension)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -113,6 +113,12 @@ at exit.
   with two `--pub`, open with the second key, `cmp` ok) and `tests/test_v2_cli.sh` passed.
 - Extra static analysis (07:10 +06): `gcc -fanalyzer` and `clang --analyze` on the modified
   `src/sigil2.c` and `src/main.c` were clean (exit 0, no warnings).
+- Post-M16 follow-up (07:11–07:14 +06): `tests/test_sigil2_fuzz.c` was extended with a fixed
+  12-iteration multi-recipient loop (2–3 recipients, signed and unsigned, 0 / 1 MiB boundary /
+  2 MiB sizes, every recipient opens, non-recipient rejected, random wrap-field bit flip,
+  payload flip, truncation, trailing byte). Measured 432 checks passed, 0 failed, ~6.0 s in a
+  normal build (was 312 checks); `make test` ALL PASS and `make sanitize` ALL PASS with 0
+  sanitizer diagnostics; release binaries rebuilt warning-free; `sh tests/test_v2_cli.sh` passed.
 - All counts above are from commands actually run in this workspace on 2026-12-27; nothing was
   pushed and no external service/telemetry was used.
 

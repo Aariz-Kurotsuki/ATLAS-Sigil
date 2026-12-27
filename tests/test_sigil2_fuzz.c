@@ -4,10 +4,12 @@
  * contents across chunk boundaries.  Every envelope is sealed and opened in
  * hybrid-signed recipient mode (Ed25519 + ML-DSA-65 trailer), the exact
  * envelope size is checked against the framing formula, and random byte flips,
- * truncations and trailing bytes must all fail closed.  A short seed-mode loop covers passphrase mode as well.
+ * truncations and trailing bytes must all fail closed.  A short seed-mode loop covers passphrase mode,
+ * and a fixed 12-iteration multi-recipient loop covers mode 0x03 (2-3 recipients, signed and
+ * unsigned, header/payload tamper, non-recipient rejection).
  *
  * Usage: tests/test_sigil2_fuzz [iterations]   (default 40, seed recipient)
- *        Seed mode runs a fixed 8 iterations.  Exit 0 = all passed. */
+ *        Seed mode runs 8 iterations; multi-recipient runs 12.  Exit 0 = all passed. */
 #define _POSIX_C_SOURCE 200809L
 #include "../src/sigil2.h"
 
@@ -130,8 +132,8 @@ static const size_t special_sizes[] = {
 
 int main(int argc, char **argv) {
     int iterations = 40;
-    sg2_secret_id sec_a, sec_b;
-    sg2_public_id pub_a, pub_b;
+    sg2_secret_id sec_a, sec_b, sec_c;
+    sg2_public_id pub_a, pub_b, pub_c;
     uint8_t idrnd[SG2_ID_RANDOM_SIZE];
     uint8_t *pt = NULL, *ct = NULL, *dec = NULL, *bad = NULL;
     char err[160];
@@ -147,6 +149,8 @@ int main(int argc, char **argv) {
     if (sg2_id_generate(&sec_a, &pub_a, idrnd) != 0) { fprintf(stderr, "identity A failed\n"); return 1; }
     for (j = 0; j < SG2_ID_RANDOM_SIZE; j++) idrnd[j] = (uint8_t)(rnd64() >> 24);
     if (sg2_id_generate(&sec_b, &pub_b, idrnd) != 0) { fprintf(stderr, "identity B failed\n"); return 1; }
+    for (j = 0; j < SG2_ID_RANDOM_SIZE; j++) idrnd[j] = (uint8_t)(rnd64() >> 24);
+    if (sg2_id_generate(&sec_c, &pub_c, idrnd) != 0) { fprintf(stderr, "identity C failed\n"); return 1; }
 
     pt = malloc(MAX_PT + 3u * CH);
     bad = malloc(MAX_PT * 2u + 3u * CH + 4096u);
@@ -211,6 +215,103 @@ int main(int argc, char **argv) {
         free(ct); ct = NULL;
     }
 
+    /* --- multi-recipient mode (fixed 12 iterations) --- */
+    for (i = 0; i < 12; i++) {
+        size_t n, ctlen = 0, declen = 0, want, k, hdrlen;
+        size_t nrec = (i % 3 == 0) ? 3u : 2u;
+        sg2_public_id recs[3];
+        const sg2_secret_id *rsec[3];
+        uint8_t rnd[32u + 64u * 3u];
+        sg2_options sopt, oopt;
+        int signed_it = (i & 1) != 0;
+
+        if (i == 0) n = 0;
+        else if (i == 1) n = CH - 1;
+        else if (i == 2) n = CH;
+        else if (i == 3) n = CH + 1;
+        else if (i == 4) n = 2u * CH;
+        else if (i == 5) n = 2u * CH + 7u;
+        else n = rnd_below(2u * CH + 123u);
+        recs[0] = pub_a; recs[1] = pub_b; recs[2] = pub_c;
+        rsec[0] = &sec_a; rsec[1] = &sec_b; rsec[2] = &sec_c;
+        fill_random(pt, n);
+        fill_random(rnd, 32u + 64u * nrec);
+
+        sg2_options_init(&sopt);
+        sopt.mode = SG2_MODE_MULTI;
+        sopt.recipients = recs;
+        sopt.recipient_count = nrec;
+        if (signed_it) {
+            sopt.sign_seed = sec_a.ed_seed;
+            sopt.sign_mldsa_seed = sec_a.mldsa_seed;
+        }
+        oopt = sopt;
+        oopt.recipients = NULL;
+        oopt.recipient_count = 0;
+        oopt.sign_seed = NULL;
+        oopt.sign_mldsa_seed = NULL;
+        if (signed_it) {
+            oopt.expected_signer = pub_a.ed_pub;
+            oopt.expected_hybrid_signer = &pub_a;
+        }
+
+        check(seal_buf(pt, n, &sopt, rnd, sizeof rnd, &ct, &ctlen, err, sizeof err) == 0,
+              "multi seal", 2000 + i, n);
+        hdrlen = SG2_MULTI_HDR_SIZE(nrec);
+        want = expected_envelope(hdrlen + (signed_it ? SG2_SIG_TRAILER_SIZE : 0u), n);
+        check(ctlen == want, "multi envelope size matches framing formula", 2000 + i, n);
+        check(ct && ctlen >= hdrlen && ct[4] == SG2_MODE_MULTI &&
+              ct[5] == (uint8_t)(signed_it ? SG2_FLAG_SIGNED : 0) &&
+              ct[14] == (uint8_t)nrec && ct[15] == 0 && ct[16] == 0 && ct[17] == 0,
+              "multi header mode/flags/count", 2000 + i, n);
+
+        /* Every listed recipient opens the same envelope. */
+        for (k = 0; k < nrec && ct; k++) {
+            oopt.recipient_sk = rsec[k];
+            check(open_buf(ct, ctlen, &oopt, &dec, &declen, err, sizeof err) == 0 &&
+                  declen == n && (n == 0 || memcmp(dec, pt, n) == 0),
+                  "multi open roundtrip for listed recipient", 2000 + i, n);
+            free(dec); dec = NULL;
+        }
+        /* A non-recipient is rejected when the envelope has exactly two slots. */
+        if (nrec == 2u && ct) {
+            oopt.recipient_sk = &sec_c;
+            check(open_buf(ct, ctlen, &oopt, &dec, &declen, err, sizeof err) == -1,
+                  "multi non-recipient rejected", 2000 + i, n);
+            free(dec); dec = NULL;
+            oopt.recipient_sk = &sec_a;
+        }
+        /* Tamper with a random slot's wrapped-key field: fails for every recipient. */
+        if (ct && ctlen > hdrlen) {
+            size_t slot = rnd_below(nrec);
+            size_t off = SG2_MULTI_PREFIX_SIZE + slot * SG2_MULTI_ENTRY_SIZE +
+                         SG2_MULTI_WRAP_OFF + rnd_below(SG2_MULTI_WRAP_SIZE);
+            memcpy(bad, ct, ctlen);
+            bad[off] ^= (uint8_t)(1u << rnd_below(8));
+            oopt.recipient_sk = &sec_a;
+            check(open_buf(bad, ctlen, &oopt, &dec, &declen, err, sizeof err) == -1,
+                  "multi header wrap-field flip rejected", 2000 + i, n);
+            free(dec); dec = NULL;
+            /* Payload (chunk region) flip. */
+            memcpy(bad, ct, ctlen);
+            off = hdrlen + rnd_below(ctlen - hdrlen);
+            bad[off] ^= (uint8_t)(1u << rnd_below(8));
+            check(open_buf(bad, ctlen, &oopt, &dec, &declen, err, sizeof err) == -1,
+                  "multi payload flip rejected", 2000 + i, n);
+            free(dec); dec = NULL;
+            /* Random truncation and trailing byte. */
+            check(open_buf(ct, rnd_below(ctlen), &oopt, &dec, &declen, err, sizeof err) == -1,
+                  "multi truncation rejected", 2000 + i, n);
+            free(dec); dec = NULL;
+            memcpy(bad, ct, ctlen);
+            bad[ctlen] = (uint8_t)rnd64();
+            check(open_buf(bad, ctlen + 1, &oopt, &dec, &declen, err, sizeof err) == -1,
+                  "multi trailing byte rejected", 2000 + i, n);
+            free(dec); dec = NULL;
+        }
+        free(ct); ct = NULL;
+    }
+
     /* --- seed mode (reduced Argon2 cost) --- */
     {
         static const uint8_t pass[] = "fuzz passphrase 2026";
@@ -251,7 +352,7 @@ int main(int argc, char **argv) {
     free(dec);
     free(bad);
     free(pt);
-    printf("sigil2 fuzz: %d passed, %d failed (recipient iterations: %d, seed iterations: 8)\n",
+    printf("sigil2 fuzz: %d passed, %d failed (recipient iterations: %d, seed iterations: 8, multi-recipient iterations: 12)\n",
            g_pass, g_fail, iterations);
     return g_fail ? 1 : 0;
 }

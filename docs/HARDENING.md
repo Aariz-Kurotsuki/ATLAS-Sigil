@@ -43,10 +43,19 @@ on, and UBSan halting on the first error.
   closed.
 - 8 seed-mode iterations with reduced Argon2id cost (`m=8192 KiB, t=1, p=1`)
   covering zero, `1 MiB`, boundary and random lengths plus one bit flip.
+- 12 fixed multi-recipient (mode `0x03`) iterations added after M16: 2 or 3
+  recipients, signed and unsigned alternating, sizes including 0, `1 MiB`−1,
+  `1 MiB`, `1 MiB`+1 and `2 MiB`. Each checks the header mode/flags/count and
+  exact framing size, that every listed recipient opens the envelope, that a
+  non-recipient is rejected (two-slot case), a random bit flip in a random
+  slot's wrapped-key field is rejected, a payload bit flip, a random
+  truncation and a trailing byte are rejected.
 - The test prints a summary and exits non-zero on any failure. An optional
-  argument selects the recipient iteration count (1–100000).
-- **Measured result:** 312 checks passed, 0 failed, about 4.6 s in a normal
-  `-O2` build on the development machine.
+  argument selects the recipient iteration count (1–100000); the seed and
+  multi-recipient loops are fixed.
+- **Measured result (v0.9.0 with the multi-recipient loop):** 432 checks
+  passed, 0 failed, about 6.0 s in a normal `-O2` build on the development
+  machine (the pre-M16 harness was 312 checks, about 4.6 s).
 
 This is a deterministic regression/fuzz harness, not coverage-guided fuzzing
 and not a proof of robustness against arbitrary malformed input.
@@ -147,5 +156,11 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   - Constant-time properties of the new paths rely on the same primitives reviewed in §4; the
     multi-slot loop itself is intentionally early-exiting on the first authenticating slot, which
     reveals only which slot matched (already implicit in which key succeeds) and not key material.
+- **Fuzz extension (post-M16):** `tests/test_sigil2_fuzz.c` was extended with a fixed
+  12-iteration multi-recipient loop (2–3 recipients, signed and unsigned, special sizes across the
+  1 MiB boundary, all-recipient round-trips, non-recipient rejection, header wrap-field bit flip,
+  payload flip, truncation, trailing byte). Measured 432 checks passed in ~6.0 s (was 312);
+  `make test` and `make sanitize` re-run green with 0 sanitizer diagnostics, release binaries
+  rebuilt warning-free (2026-12-27 07:11–07:14 +06).
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

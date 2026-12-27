@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:12 +06
+Updated: 2026-12-27 07:14 +06
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
@@ -401,17 +401,31 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   exit, test coverage, explicit non-coverage).
 - `docs/NIGHT_REPORT.md` updated through M16 (header no longer implies a NIGHT_DONE marker
   exists, M11–M16 milestone table, verification section, limits, repository state, next steps).
-- Committed locally as a docs follow-up; nothing pushed.
+- Committed locally as a docs follow-up (commit 21cc423); nothing pushed.
+
+## M16.1 follow-up (fuzz coverage for multi-recipient mode, 2026-12-27 07:11–07:14 +06)
+- `tests/test_sigil2_fuzz.c`: added a fixed 12-iteration multi-recipient (mode 0x03) loop:
+  2 or 3 recipients (sec_a/sec_b/sec_c), signed (hybrid by sec_a) and unsigned alternating,
+  sizes 0, CH-1, CH, CH+1, 2*CH, 2*CH+7 then random up to 2*CH+123. Per iteration: seal ok,
+  exact framing size (SG2_MULTI_HDR_SIZE(n) + optional 5363 trailer), header mode/flags/count
+  bytes, open roundtrip for every listed recipient, non-recipient rejected (two-slot case),
+  random bit flip in a random slot's wrapped-key field rejected, payload bit flip rejected,
+  random truncation rejected, trailing byte rejected. Summary now prints multi-recipient count.
+- Fuzz result: 432 passed, 0 failed (was 312; +120), ~6.0 s normal build. `make test` ALL PASS
+  (sigil2 284, fuzz 432, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97, all
+  CLI/legacy/v2 CLI/GUI); `make sanitize` ALL PASS with 0 diagnostics (GUI skipped); release
+  rebuilt warning-free at 0.9.0; `sh tests/test_v2_cli.sh` passed.
+- Docs updated: HARDENING §2 harness description + measured result and §6 addendum; NIGHT_REPORT
+  verification; this checkpoint. Historical mentions of fuzz 312 in earlier sections remain
+  accurate for those milestones.
+- Time at M16.1 completion: 2026-12-27 07:14 +06.
 
 ## Next exact step
-M0–M16 are complete (v0.9.0) and committed locally, plus the M16 docs/hardening follow-up.
-Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next additive
-improvements (pick by value/risk):
-(1) expose a clearer CLI error when a recipient count mismatch/truncated multi header occurs
-(mostly already covered by library messages; only worth doing with tests);
-(2) add a `verify`-like envelope inspection subcommand or `open --dry-run`? (only if it adds real
-value and stays small);
-(3) run a longer deterministic fuzz pass (e.g. `./tests/test_sigil2_fuzz 200`) and/or extend the
-fuzz harness to multi-recipient envelopes (all modes at 1 MiB boundary) — a real coverage gap:
-the fuzz harness currently exercises recipient and seed modes only;
-(4) consider optional multi-recipient CLI listing/validation conveniences only if not bloat.
+M0–M16 plus docs and fuzz follow-ups are complete (v0.9.0) and committed locally. Automation
+expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next additive improvements
+(pick by value/risk):
+(1) a longer deterministic fuzz run (e.g. `./tests/test_sigil2_fuzz 200`) and/or a CLI-level
+multi-recipient error-message test for a truncated/overlong multi header (library messages exist;
+CLI staging already covers most);
+(2) consider an envelope inspection/dry-run option only if it adds real value without bloat;
+(3) re-read docs/CRYPTO.md §8 and add any missing honest limit for M15/M16 CLI edge cases.
