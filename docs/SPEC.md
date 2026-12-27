@@ -1,7 +1,7 @@
 # ATLAS-Sigil working specification
 
 **Status:** working specification for the legacy v0/v0.1 text format **and**
-the additive v2 "Constellation" envelope (format `0x02`). Version 0.7.0 ships
+the additive v2 "Constellation" envelope (format `0x02`). Version 0.8.0 ships
 from-scratch primitives, the v2 CLI commands with hybrid Ed25519 + ML-DSA-65
 signatures, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
 `0x00` envelopes remain decryptable. Experimental and unreviewed — not for
@@ -378,6 +378,12 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   header. Wrong passphrase, header/body tamper, bad magic/version/length or
   out-of-range Argon2id parameters fail closed and zero the output identity;
   parameter bounds are checked before allocating memory (cap 256 MiB).
+  `keywrap --key PRIVATE --passphrase-file NEWPASS --out ENCRYPTED
+  [--key-passphrase-file OLDPASS] [--argon2-*]` encrypts an existing plaintext
+  v2 key or rekeys an encrypted key with fresh salt/nonce and parameters. The
+  output is written atomically, `--key` and `--out` may be the same path,
+  legacy `ASK1` input is refused, and `--out` may not be `-` or a
+  passphrase file.
 - **Detached signatures:** `sign` writes a 5363-byte hybrid `"ASS1"` file
   (`version(2) || alg(2) || ed_pub(32) || mldsa_pk(1952) || ed_sig(64) ||
   mldsa_sig(3309)`, ML-DSA context `ATLAS-SIGIL-V2-DETACHED`) for v2 keys,
@@ -391,6 +397,7 @@ sections 1–5. Full byte-level details and test-vector provenance are in
 
 ```sh
 atlas-sigil keygen --out PRIVATE --pub PUBLIC [--passphrase-file FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]]
+atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS --out ENCRYPTED [--key-passphrase-file OLDPASS] [--argon2-mem KiB --argon2-time N --argon2-lanes N]
 atlas-sigil seal --seed-file PASSFILE --in FILE --out FILE [--argon2-mem KiB --argon2-time N --argon2-lanes N]
 atlas-sigil seal --pub PUBLIC [--sign-key PRIVATE [--key-passphrase-file FILE]] --in FILE --out FILE
 atlas-sigil open --seed-file PASSFILE --in FILE --out FILE
@@ -411,9 +418,11 @@ legacy Ed25519-only trailers/signatures are refused unless
 `--allow-legacy-signature` is given. An encrypted `ASKE` private key is
 unlocked with `--key-passphrase-file FILE` on `seal --sign-key`, `open --key`
 and `sign --key`; using an encrypted key without that option fails, and
-supplying the option for a plaintext `ASK1`/`ASK2` key is rejected. `hash`
-prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 digests. `bench` prints
-measured primitive timings.
+supplying the option for a plaintext `ASK1`/`ASK2` key is rejected. `keywrap`
+encrypts an existing v2 key or rekeys an encrypted key (atomic; in-place is
+allowed; legacy `ASK1` input is refused; `keywrap` and `keygen` never write
+over a passphrase file). `hash` prints SHA-256, SHA3-256, SHA-512 and
+BLAKE2b-512 digests. `bench` prints measured primitive timings.
 
 ### 6.2 v2 limits
 
@@ -425,8 +434,8 @@ protection refuses legacy Ed25519-only signatures for v2 public identities
 unless explicitly opted in. Encrypted `ASKE` private keys protect keys at rest
 only (unlocked keys and passphrases exist in process memory while a command
 runs), use default Argon2id cost on unlock, and cannot wrap legacy `ASK1`
-keys. The GUI still uses only the legacy v0.1 flow. Do not protect real
-secrets yet.
+keys (`keywrap` converts/rekeys v2 keys only, atomically, in place allowed).
+The GUI still uses only the legacy v0.1 flow. Do not protect real secrets yet.
 
 ## 7. Guardrails
 

@@ -71,7 +71,8 @@ The **v2 envelope (format `0x02`)** provides:
   `seal --sign-key`, `open --key` and `sign --key` unlock it with
   `--key-passphrase-file`. Plain `ASK1`/`ASK2` keys still work; an encrypted
   key without its passphrase file is refused, as is a passphrase option for a
-  plaintext key.
+  plaintext key. `keywrap` encrypts an existing v2 key or changes an
+  encrypted key's passphrase atomically (in place allowed).
 
 ML-DSA-65 (FIPS 204) is implemented from scratch in `mldsa.c` and verified
 against 17 official NIST ACVP sample vectors. v0.5 wires it into v2 identities,
@@ -122,6 +123,11 @@ atlas-sigil bench
 atlas-sigil keygen --out enc.key --pub enc.pub --passphrase-file keypass.txt
 atlas-sigil sign --key enc.key --key-passphrase-file keypass.txt --in note.txt --out enc.sig
 atlas-sigil verify --pub enc.pub --sig enc.sig --in note.txt
+
+# Encrypt an existing v2 private key, or rotate its passphrase (in place is fine).
+atlas-sigil keywrap --key sender.key --passphrase-file keypass.txt --out sender.enc.key
+atlas-sigil keywrap --key sender.enc.key --key-passphrase-file keypass.txt \
+    --passphrase-file newpass.txt --out sender.enc.key
 ```
 
 - `--in` / `--out` default to stdin/stdout; `-` means the same.
@@ -134,7 +140,12 @@ atlas-sigil verify --pub enc.pub --sig enc.sig --in note.txt
 - Encrypted private keys are unlocked with `--key-passphrase-file FILE` on
   `seal --sign-key`, `open --key` and `sign --key`. Missing or wrong
   passphrases fail closed with no output file; `--key-passphrase-file` on a
-  plaintext `ASK1`/`ASK2` key is rejected.
+  plaintext `ASK1`/`ASK2` key is rejected. `keywrap --key PRIVATE
+  --passphrase-file NEWPASS --out ENCRYPTED [--key-passphrase-file OLDPASS]`
+  encrypts an existing v2 key or rekeys it to a new passphrase (fresh
+  Argon2id salt/params, atomic write; `--key` may equal `--out`; legacy
+  `ASK1` keys and `--out -` are refused; outputs never overwrite passphrase
+  files).
 - `open` stages plaintext and releases it only after every chunk verifies.
   A signed envelope requires `--pub SIGNER`; an unsigned envelope rejects
   `--pub`. A v2 public identity requires a hybrid trailer/signature; legacy
@@ -216,7 +227,7 @@ security; do not protect real secrets with this release.
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version` (`0.7.0`), `present`,
+  [--json]`: `node`, `contract` (1), `version` (`0.8.0`), `present`,
   `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
   `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.

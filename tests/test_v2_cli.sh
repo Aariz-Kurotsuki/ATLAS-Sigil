@@ -148,6 +148,124 @@ if "$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$KEYWRONG" \
 fi
 [ ! -e "$TMP/encalice-wrong.pt" ] || fail "wrong recipient passphrase left output"
 
+# ---- keywrap: encrypt an existing v2 key / rekey an encrypted key ----
+KEYPASS2="$TMP/keypass2"
+printf 'new-key-protection-passphrase-2026\n' > "$KEYPASS2"
+KEYPASS2_COPY="$TMP/keypass2.copy"
+cp "$KEYPASS2" "$KEYPASS2_COPY"
+KEYPASS_COPY="$TMP/keypass.copy"
+cp "$KEYPASS" "$KEYPASS_COPY"
+
+# Wrap a plaintext v2 private key.
+"$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS2" \
+    --out "$TMP/signer.wrapped.key" --argon2-mem 8192 --argon2-time 1 \
+    --argon2-lanes 1 >/dev/null || fail "keywrap plaintext key"
+[ "$(fsize "$TMP/signer.wrapped.key")" = 2574 ] || fail "wrapped key size"
+[ "$(hdr5 "$TMP/signer.wrapped.key")" = "41534b4501" ] ||
+    fail "wrapped key magic/version: $(hdr5 "$TMP/signer.wrapped.key")"
+[ "$(stat -c %a "$TMP/signer.wrapped.key")" = 600 ] || fail "wrapped key mode is not 0600"
+if dd if="$TMP/signer.wrapped.key" bs=1 skip=57 count=2501 2>/dev/null | cmp -s - "$TMP/signer.key"; then
+    fail "wrapped key contains plaintext ASK2 bytes"
+fi
+"$BIN" sign --key "$TMP/signer.wrapped.key" --key-passphrase-file "$KEYPASS2" \
+    --in "$TMP/msg" --out "$TMP/wrapped.sig" || fail "sign with wrapped key"
+out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/wrapped.sig" --in "$TMP/msg")" ||
+    fail "verify signature from wrapped key"
+[ "$out" = "signature valid" ] || fail "wrapped-key verify output: $out"
+
+# Encrypted input without its old passphrase is refused, leaving no output.
+if "$BIN" keywrap --key "$TMP/signer.wrapped.key" --passphrase-file "$KEYPASS2" \
+        --out "$TMP/rewrap-missing.key" 2>/dev/null; then
+    fail "encrypted key wrapped without old passphrase"
+fi
+[ ! -e "$TMP/rewrap-missing.key" ] || fail "missing old passphrase left output"
+if "$BIN" keywrap --key "$TMP/signer.wrapped.key" --key-passphrase-file "$KEYWRONG" \
+        --passphrase-file "$KEYPASS2" --out "$TMP/rewrap-wrong.key" 2>/dev/null; then
+    fail "encrypted key rekeyed with wrong old passphrase"
+fi
+[ ! -e "$TMP/rewrap-wrong.key" ] || fail "wrong old passphrase left output"
+
+# Rekey an encrypted key to a new passphrase and fresh Argon2id parameters.
+"$BIN" keywrap --key "$TMP/signer.wrapped.key" --key-passphrase-file "$KEYPASS2" \
+    --passphrase-file "$KEYPASS" --out "$TMP/signer.rekeyed.key" \
+    --argon2-mem 8192 --argon2-time 1 --argon2-lanes 1 >/dev/null ||
+    fail "keywrap rekey"
+[ "$(fsize "$TMP/signer.rekeyed.key")" = 2574 ] || fail "rekeyed key size"
+[ "$(hdr5 "$TMP/signer.rekeyed.key")" = "41534b4501" ] || fail "rekeyed key magic/version"
+if "$BIN" sign --key "$TMP/signer.rekeyed.key" --key-passphrase-file "$KEYPASS2" \
+        --in "$TMP/msg" --out "$TMP/rekey-old.sig" 2>/dev/null; then
+    fail "rekeyed key still opens with old passphrase"
+fi
+[ ! -e "$TMP/rekey-old.sig" ] || fail "old passphrase after rekey left output"
+"$BIN" sign --key "$TMP/signer.rekeyed.key" --key-passphrase-file "$KEYPASS" \
+    --in "$TMP/msg" --out "$TMP/rekey-new.sig" || fail "sign with rekeyed key"
+"$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/rekey-new.sig" --in "$TMP/msg" >/dev/null ||
+    fail "verify signature from rekeyed key"
+
+# In-place rekey (--key and --out are the same path).
+cp "$TMP/signer.rekeyed.key" "$TMP/inplace.key"
+"$BIN" keywrap --key "$TMP/inplace.key" --out "$TMP/inplace.key" \
+    --key-passphrase-file "$KEYPASS" --passphrase-file "$KEYPASS2" \
+    --argon2-mem 8192 --argon2-time 1 --argon2-lanes 1 >/dev/null ||
+    fail "in-place keywrap"
+[ "$(fsize "$TMP/inplace.key")" = 2574 ] || fail "in-place key size"
+[ "$(stat -c %a "$TMP/inplace.key")" = 600 ] || fail "in-place key mode is not 0600"
+"$BIN" sign --key "$TMP/inplace.key" --key-passphrase-file "$KEYPASS2" \
+    --in "$TMP/msg" --out "$TMP/inplace.sig" || fail "sign with in-place rekeyed key"
+"$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/inplace.sig" --in "$TMP/msg" >/dev/null ||
+    fail "verify signature from in-place rekeyed key"
+
+# Legacy ASK1 keys cannot be wrapped and no output is created.
+head -c 2469 "$TMP/signer.key" > "$TMP/kw-legacy.key"
+printf '1\001' | dd of="$TMP/kw-legacy.key" bs=1 seek=3 conv=notrunc 2>/dev/null
+[ "$(hdr5 "$TMP/kw-legacy.key")" = "41534b3101" ] || fail "legacy key for keywrap"
+if "$BIN" keywrap --key "$TMP/kw-legacy.key" --passphrase-file "$KEYPASS" \
+        --out "$TMP/kw-legacy.out" --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "legacy ASK1 key wrapped"
+fi
+[ ! -e "$TMP/kw-legacy.out" ] || fail "legacy keywrap left output"
+
+# Rejected invocations leave no output and do not touch passphrase files.
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" \
+        --out - --argon2-mem 8192 --argon2-time 1 >/dev/null 2>&1; then
+    fail "keywrap wrote to stdout"
+fi
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" \
+        --out "$KEYPASS" --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "keywrap --out overwrote --passphrase-file"
+fi
+cmp -s "$KEYPASS" "$KEYPASS_COPY" || fail "keywrap modified --passphrase-file"
+if "$BIN" keywrap --key "$TMP/signer.wrapped.key" --key-passphrase-file "$KEYPASS2" \
+        --passphrase-file "$KEYPASS" --out "$KEYPASS2" \
+        --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "keywrap --out overwrote --key-passphrase-file"
+fi
+cmp -s "$KEYPASS2" "$KEYPASS2_COPY" || fail "keywrap modified a passphrase file"
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" \
+        --out "$TMP/kw-bad-params.key" --argon2-mem 4096 2>/dev/null; then
+    fail "keywrap accepted out-of-range Argon2 memory"
+fi
+[ ! -e "$TMP/kw-bad-params.key" ] || fail "keywrap left output after bad params"
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$TMP/short-pass" \
+        --out "$TMP/kw-short-pass.key" --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "keywrap accepted short passphrase"
+fi
+[ ! -e "$TMP/kw-short-pass.key" ] || fail "keywrap left output after short passphrase"
+
+# keygen must not overwrite a passphrase file with its outputs.
+cp "$KEYPASS2" "$TMP/kg-pass"
+if "$BIN" keygen --out "$TMP/kg-pass" --pub "$TMP/kg-pub" \
+        --passphrase-file "$TMP/kg-pass" --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "keygen --out overwrote its passphrase file"
+fi
+cmp -s "$TMP/kg-pass" "$KEYPASS2" || fail "keygen modified passphrase file via --out"
+if "$BIN" keygen --out "$TMP/kg-key" --pub "$TMP/kg-pass" \
+        --passphrase-file "$TMP/kg-pass" --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "keygen --pub overwrote its passphrase file"
+fi
+cmp -s "$TMP/kg-pass" "$KEYPASS2" || fail "keygen modified passphrase file via --pub"
+[ ! -e "$TMP/kg-key" ] || fail "keygen left private key after rejected overwrite"
+
 # ---- seed mode: empty, small, exact chunk, multi-chunk ----
 for f in empty msg; do
     "$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \
@@ -471,6 +589,10 @@ expect_usage() {
 }
 expect_usage seal
 expect_usage open
+expect_usage keywrap
+expect_usage keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS"
+expect_usage keywrap --key "$TMP/signer.key" --out "$TMP/u.key"
+expect_usage keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" --out "$TMP/u.key" --bogus 1
 expect_usage sign
 expect_usage verify
 expect_usage seal --seed-file "$PASS" --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct"

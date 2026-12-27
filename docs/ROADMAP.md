@@ -141,3 +141,8 @@ removed from the worktree, and M11/M12 below were added.)
   `--key-passphrase-file`. Plain `ASK1`/`ASK2` keys unchanged; wrong passphrase/tamper and
   missing passphrase fail closed; passing `--key-passphrase-file` for a plaintext key is
   rejected. Library wrap/unwrap API, 33 new library checks, CLI tests and docs updated.
+- M15 (v0.8.0): `keywrap` command — encrypt an existing plaintext v2 private key, or rekey
+  an encrypted `ASKE` key under a new passphrase/fresh Argon2id params, atomically without
+  printing plaintext; `--key` may equal `--out` (in place); legacy `ASK1` input, `--out -`
+  and outputs equal to passphrase files refused; `keygen` also refuses to overwrite its
+  passphrase file. CLI tests and docs updated.

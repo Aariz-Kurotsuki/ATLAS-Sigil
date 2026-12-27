@@ -12,7 +12,7 @@ fail() {
 }
 
 out=$("$BIN" --version)
-[ "$out" = "atlas-sigil 0.7.0" ] || fail "--version output: $out"
+[ "$out" = "atlas-sigil 0.8.0" ] || fail "--version output: $out"
 
 "$BIN" --help | grep -q "ATLAS-Sigil" || fail "--help missing title"
 

@@ -306,11 +306,45 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   before); release binary rebuilt warning-free afterwards.
 - Time at M14 completion: 2026-12-27 06:49 +06.
 
+## M15 delivered (atlas-sigil, v0.8.0)
+- `keywrap` command (additive; CLI-only, reuses M14 wrap/unwrap library):
+  `keywrap --key PRIVATE --passphrase-file NEWPASS --out ENCRYPTED [--key-passphrase-file
+  OLDPASS] [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]`.
+  - Plaintext v2 key -> ASKE; encrypted ASKE key + old passphrase -> rekeyed ASKE with fresh
+    salt/nonce/params. Input is loaded via the shared `load_secret_id` path (wrong/missing old
+    passphrase fails closed), new passphrase is read with the shared key reader (16-256 bytes),
+    OS randomness supplies salt||nonce, output is built fully in memory and written atomically
+    (0600). `--key` and `--out` may be the same path (in-place convert/rekey replaces the file
+    only on success).
+  - Refusals: legacy ASK1 input (no ML-DSA-65 key), `--out -`, `--out` equal to
+    `--passphrase-file` or `--key-passphrase-file`, missing required args/unknown options,
+    out-of-range Argon2 parameters or short passphrase (no output left). `keygen` additionally
+    refuses `--out` or `--pub` equal to `--passphrase-file` so inputs can never be clobbered.
+  - Buffers (passphrase, random, wrapped key, secret identity) wiped after use; no plaintext
+    key is ever printed.
+  - Tests (`tests/test_v2_cli.sh`): wrap plaintext key (size 2574, magic ASKE/v1, mode 0600,
+    ciphertext region != plaintext ASK2), sign+verify with wrapped key, encrypted input without
+    old passphrase or with wrong old passphrase rejected (no output), rekey old->new (old
+    passphrase stops working, new signs and verifies), in-place rekey (--key == --out),
+    legacy ASK1 rejected, `--out -` rejected, `--out` equal to passphrase files rejected with
+    passphrase files unchanged, bad Argon2 params and short passphrase rejected, keygen output
+    overwrite of passphrase file rejected, usage errors. Existing ASKE section and all other
+    tests unchanged.
+  - Docs: CRYPTO section 5.6.1 + CLI summary + fail-closed + known limits (heading v0.8), SPEC
+    section 6/6.1/6.2 (v0.8.0), README bullets + examples, ROADMAP M15.
+  - Honest status: keys at rest only; unlocked key/passphrase exist in process memory while a
+    command runs; legacy ASK1 cannot be wrapped; everything remains unaudited.
+- VERSION 0.8.0 (Makefile, src/main.c, tests, README, CRYPTO, SPEC).
+- Verification (2026-12-27 ~06:50-06:55 +06): release build warning-free, atlas-sigil/gui 0.8.0;
+  `make test` ALL PASS (sigil2 241, fuzz 312, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP,
+  curve 97, all primitive/CLI/legacy/v2 CLI/GUI); `make sanitize` ALL PASS (GUI skipped);
+  release binary rebuilt warning-free afterwards.
+- Time at M15 completion: 2026-12-27 06:55 +06.
+
 ## Next exact step
-M11–M14 are complete and committed. Automation expires 09:23 +06; keep NIGHT_DONE absent and
+M11–M15 are complete and committed. Automation expires 09:23 +06; keep NIGHT_DONE absent and
 never push. Candidate next additive improvements (pick by value/risk):
 (1) constant-time/audit review notes for the hybrid verify and key-unwrap paths (extra compiler
 warnings, adversarial tests for edge cases); (2) extract a reusable deterministic/hedged signing
-helper shared by seal/sign and a small signature-suite registry; (3) a `keywrap`/`rekey`
-command to encrypt an existing plaintext ASK2 key without printing it, or multi-recipient
-envelope mode (new mode id); (4) update docs/NIGHT_REPORT.md with M11–M14.
+helper shared by seal/sign and a small signature-suite registry; (3) multi-recipient envelope
+mode (new mode id); (4) update docs/NIGHT_REPORT.md with M11–M15.

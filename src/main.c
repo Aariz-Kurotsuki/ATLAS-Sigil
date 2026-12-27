@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.7.0"
+#define SIGIL_VERSION "0.8.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -46,6 +46,12 @@ static void print_usage(FILE *out) {
             "      Generate an identity (Ed25519 + X25519 + ML-KEM-768 + ML-DSA-65).\n"
             "      --passphrase-file encrypts the private key file with Argon2id +\n"
             "      XChaCha20-Poly1305 (ASKE; --argon2-* apply only with it).\n"
+            "  atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS\n"
+            "                      --out ENCRYPTED [--key-passphrase-file OLDPASS]\n"
+            "                      [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]\n"
+            "      Encrypt an existing v2 private key, or change an encrypted key's\n"
+            "      passphrase (--key-passphrase-file unlocks the old ASKE input).\n"
+            "      Writes ASKE (2574 bytes); --key and --out may be the same path.\n"
             "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE\n"
             "                   [--key-passphrase-file FILE]]) [--in FILE] [--out FILE]\n"
             "      Write a v2 binary envelope (passphrase/Argon2id or recipient/hybrid).\n"
@@ -928,6 +934,11 @@ static int cmd_keygen(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: --out and --pub must be different files\n");
         return 2;
     }
+    if (pass_file && (strcmp(out_path, pass_file) == 0 ||
+                      strcmp(pub_path, pass_file) == 0)) {
+        fprintf(stderr, "atlas-sigil: keygen outputs must not overwrite the passphrase file\n");
+        return 2;
+    }
     if (!pass_file && (have_m || have_t || have_p)) {
         fprintf(stderr, "atlas-sigil: --argon2-* options require --passphrase-file\n");
         return 2;
@@ -1007,6 +1018,107 @@ done:
     sigil_wipe(krnd, sizeof krnd);
     sigil_wipe(pass, sizeof pass);
     sigil_wipe(priv_buf, sizeof priv_buf);
+    sigil_wipe(&sec, sizeof sec);
+    return rc;
+}
+
+/* ---- keywrap: encrypt an existing v2 key or change an encrypted key's passphrase ---- */
+static int cmd_keywrap(int argc, char **argv) {
+    const char *key_path = NULL, *out_path = NULL, *pass_file = NULL;
+    const char *key_pass_file = NULL;
+    int have_m = 0, have_t = 0, have_p = 0;
+    uint32_t m_val = 0, t_val = 0, p_val = 0;
+    for (int i = 0; i < argc; i++) {
+        const char *arg = argv[i];
+        const char **slot = NULL;
+        if (strcmp(arg, "--key") == 0) slot = &key_path;
+        else if (strcmp(arg, "--out") == 0) slot = &out_path;
+        else if (strcmp(arg, "--passphrase-file") == 0) slot = &pass_file;
+        else if (strcmp(arg, "--key-passphrase-file") == 0) slot = &key_pass_file;
+        else if (strcmp(arg, "--argon2-mem") == 0 || strcmp(arg, "--argon2-time") == 0 ||
+                 strcmp(arg, "--argon2-lanes") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+                return 2;
+            }
+            uint32_t v;
+            if (parse_u32_opt(argv[++i], &v) != 0) {
+                fprintf(stderr, "atlas-sigil: invalid number for %s\n", arg);
+                return 2;
+            }
+            if (strcmp(arg, "--argon2-mem") == 0) { have_m = 1; m_val = v; }
+            else if (strcmp(arg, "--argon2-time") == 0) { have_t = 1; t_val = v; }
+            else { have_p = 1; p_val = v; }
+            continue;
+        } else {
+            fprintf(stderr, "atlas-sigil: unknown keywrap option '%s'\n", arg);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+            return 2;
+        }
+        *slot = argv[++i];
+    }
+    if (!key_path || !out_path || !pass_file) {
+        fprintf(stderr, "atlas-sigil: keywrap needs --key PRIVATE, --passphrase-file NEWPASS and --out ENCRYPTED\n");
+        return 2;
+    }
+    if (strcmp(out_path, "-") == 0) {
+        fprintf(stderr, "atlas-sigil: keywrap writes a key file, not stdout\n");
+        return 2;
+    }
+    if (strcmp(out_path, pass_file) == 0 ||
+        (key_pass_file && strcmp(out_path, key_pass_file) == 0)) {
+        fprintf(stderr, "atlas-sigil: keywrap --out must not overwrite a passphrase file\n");
+        return 2;
+    }
+    uint8_t pass[SG2_PASSPHRASE_MAX], krnd[SG2_KEYFILE_RANDOM_SIZE];
+    uint8_t buf[SG2_KEYFILE_SIZE];
+    size_t pass_len = 0;
+    sg2_secret_id sec;
+    sigil_output out;
+    char err[160];
+    int have_out = 0, rc = 1;
+    memset(pass, 0, sizeof pass);
+    memset(krnd, 0, sizeof krnd);
+    memset(&sec, 0, sizeof sec);
+    if (load_secret_id("key to encrypt", key_path, key_pass_file, &sec) != 0) goto cleanup;
+    if (sec.has_mldsa != 1) {
+        fprintf(stderr, "atlas-sigil: only v2 keys can be encrypted (legacy ASK1 keys have no ML-DSA-65 key)\n");
+        goto cleanup;
+    }
+    if (read_key_passphrase_file(pass_file, pass, &pass_len) != 0) goto cleanup;
+    if (sigil_random_bytes(krnd, sizeof krnd) != 0) {
+        fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
+        goto cleanup;
+    }
+    uint32_t km = have_m ? m_val : SG2_ARGON_M_DEFAULT_KIB;
+    uint32_t kt = have_t ? t_val : SG2_ARGON_T_DEFAULT;
+    uint32_t kp = have_p ? p_val : SG2_ARGON_P_DEFAULT;
+    err[0] = '\0';
+    if (sg2_keyfile_wrap(buf, &sec, pass, pass_len, km, kt, kp,
+                         krnd, err, sizeof err) != 0) {
+        fprintf(stderr, "atlas-sigil: keywrap failed: %s\n",
+                err[0] ? err : "invalid parameters");
+        goto cleanup;
+    }
+    if (output_open(&out, out_path, 0) != 0) goto cleanup;
+    have_out = 1;
+    if (write_all(out.fd, buf, sizeof buf) != 0) {
+        fprintf(stderr, "atlas-sigil: cannot write encrypted key: %s\n", strerror(errno));
+        goto cleanup;
+    }
+    if (output_commit(&out) != 0) goto cleanup;
+    have_out = 0;
+    printf("keywrap: wrote encrypted private key (ASKE, %u bytes)\n",
+           (unsigned)SG2_KEYFILE_SIZE);
+    rc = 0;
+cleanup:
+    if (have_out) output_abort(&out);
+    sigil_wipe(pass, sizeof pass);
+    sigil_wipe(krnd, sizeof krnd);
+    sigil_wipe(buf, sizeof buf);
     sigil_wipe(&sec, sizeof sec);
     return rc;
 }
@@ -1797,6 +1909,7 @@ int main(int argc, char **argv) {
     if (argc >= 2) {
         const char *cmd = argv[1];
         if (strcmp(cmd, "keygen") == 0) return cmd_keygen(argc - 2, argv + 2);
+        if (strcmp(cmd, "keywrap") == 0) return cmd_keywrap(argc - 2, argv + 2);
         if (strcmp(cmd, "seal") == 0) return cmd_seal(argc - 2, argv + 2);
         if (strcmp(cmd, "open") == 0) return cmd_open(argc - 2, argv + 2);
         if (strcmp(cmd, "sign") == 0) return cmd_sign(argc - 2, argv + 2);

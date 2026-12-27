@@ -363,6 +363,16 @@ key = Argon2id(passphrase, salt, m_kib, t, p -> 32 bytes)
   for an unencrypted `ASK1`/`ASK2` key is rejected so the key's protection
   state is never ambiguous. A legacy `ASK1` key cannot be wrapped (it has no
   ML-DSA-65 key), but it remains usable unwrapped.
+- `keywrap --key PRIVATE --passphrase-file NEWPASS --out ENCRYPTED
+  [--key-passphrase-file OLDPASS] [--argon2-mem KiB --argon2-time N
+  --argon2-lanes N]` encrypts an existing plaintext `ASK2` key, or decrypts
+  and re-wraps an existing `ASKE` key under a new passphrase and fresh
+  Argon2id parameters/salt/nonce. The output is written atomically (mode 0600)
+  only after the new `ASKE` has been built; `--key` and `--out` may be
+  the same path for in-place conversion/rekey, which replaces the file only on
+  success. Legacy `ASK1` keys are refused (no ML-DSA-65 key to wrap);
+  `--out -` and an `--out` path equal to either passphrase file are
+  refused, and `keygen` likewise refuses to write over its passphrase file.
 - This protects keys at rest only. While a command runs, the unwrapped secret
   identity and passphrase exist in process memory (wiped after use). It is not
   protection against a compromised host or memory disclosure.
@@ -447,13 +457,14 @@ not audited.
   an ML-DSA-65 key, encrypted key file with bad magic/version/length/Argon2id
   bounds, wrong key passphrase, tampered key header/ciphertext/tag, encrypted
   key used without `--key-passphrase-file`, `--key-passphrase-file` used with
-  a plaintext key, signed envelope without expected signer, unsigned envelope
-  with expected signer, and I/O errors.
+  a plaintext key, keywrap on a legacy `ASK1` key, keywrap with wrong old
+  passphrase or bad output paths/parameters, signed envelope without expected
+  signer, unsigned envelope with expected signer, and I/O errors.
 - The legacy `encrypt`/`decrypt` commands and their v0/v0.1 format are
   unchanged; v2 shares no wire format with them. `open` accepts only v2
   binary envelopes (use `decrypt` for legacy text).
 
-## 7. CLI summary (v0.7.0)
+## 7. CLI summary (v0.8.0)
 
 ```text
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
@@ -462,6 +473,10 @@ atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]
 atlas-sigil keygen --out PRIVATE --pub PUBLIC
                  [--passphrase-file FILE] [--argon2-mem KiB]
                  [--argon2-time N] [--argon2-lanes N]
+
+atlas-sigil keywrap --key PRIVATE --passphrase-file NEWPASS
+                 --out ENCRYPTED [--key-passphrase-file OLDPASS]
+                 [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
 
 atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE
                  [--key-passphrase-file FILE]])
@@ -490,6 +505,10 @@ atlas-sigil --help
   With `--passphrase-file`, the private key is written as a 2574-byte
   encrypted `ASKE` file (Argon2id + XChaCha20-Poly1305); `--argon2-*` options
   are accepted only with `--passphrase-file`.
+- `keywrap` converts an existing plaintext v2 key to `ASKE` or rekeys an
+  encrypted key (`--key-passphrase-file` unlocks the old key); `--key` and
+  `--out` may be the same path, the write is atomic, legacy `ASK1` input is
+  refused, and `--out` may not be `-` or a passphrase file.
 - `seal --pub` uses recipient mode; `--sign-key` adds a hybrid Ed25519 +
   ML-DSA-65 trailer for v2 keys (a legacy v1 key produces an Ed25519-only
   trailer with a note on stderr). `--key-passphrase-file` unlocks an encrypted
@@ -537,9 +556,10 @@ atlas-sigil --help
 - **Encrypted private key files protect keys at rest only.** Unlocking uses
   Argon2id (default 64 MiB, t=3; about 0.8 s on the development machine) and
   XChaCha20-Poly1305; a weak passphrase remains weak, and a compromised host
-  or memory disclosure sees the unwrapped key. There is no rekey/convert
-  command yet (wrap new keys at `keygen` time), and plaintext `ASK1`/`ASK2`
-  keys remain supported for compatibility.
+  or memory disclosure sees the unwrapped key. `keywrap` can encrypt an
+  existing v2 key or change an encrypted key's passphrase (in place is
+  allowed), but legacy `ASK1` keys cannot be wrapped and plaintext
+  `ASK1`/`ASK2` keys remain supported for compatibility.
 - **Downgrade protection is CLI/library policy, not a new wire version.** A
   v2 public identity refuses legacy Ed25519-only trailers and detached
   signatures by default; accepting them requires the explicit
