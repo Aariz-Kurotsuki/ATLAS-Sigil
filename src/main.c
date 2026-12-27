@@ -146,6 +146,18 @@ static int mkdir_p(const char *path) {
     return 0;
 }
 
+/* True when two path arguments can name the same file.  Uses string equality
+ * first (covers not-yet-created outputs) and falls back to device/inode
+ * comparison so aliases such as "./key" or symlinks are also caught.  "-"
+ * (stdout/stdin) and missing paths never collide here. */
+static int paths_collide(const char *a, const char *b) {
+    if (!a || !b || strcmp(a, "-") == 0 || strcmp(b, "-") == 0) return 0;
+    if (strcmp(a, b) == 0) return 1;
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static int write_all(int fd, const void *buf, size_t n) {
     const uint8_t *p = (const uint8_t *)buf;
     while (n > 0) {
@@ -455,6 +467,10 @@ static int ascii_ws(unsigned char c) {
 
 static int cmd_encrypt(const char *seed_path, const char *in_path,
                        const char *out_path) {
+    if (paths_collide(out_path, seed_path)) {
+        fprintf(stderr, "atlas-sigil: --out must not overwrite the seed file\n");
+        return 2;
+    }
     uint8_t seed[SIGIL_SEED_MAX];
     size_t seed_len = 0;
     if (read_seed_file(seed_path, seed, &seed_len) != 0) return 1;
@@ -557,6 +573,10 @@ done_seed:
 
 static int cmd_decrypt(const char *seed_path, const char *in_path,
                        const char *out_path) {
+    if (paths_collide(out_path, seed_path)) {
+        fprintf(stderr, "atlas-sigil: --out must not overwrite the seed file\n");
+        return 2;
+    }
     uint8_t seed[SIGIL_SEED_MAX];
     size_t seed_len = 0;
     if (read_seed_file(seed_path, seed, &seed_len) != 0) return 1;
@@ -933,12 +953,12 @@ static int cmd_keygen(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: keygen writes key files, not stdout\n");
         return 2;
     }
-    if (strcmp(out_path, pub_path) == 0) {
+    if (paths_collide(out_path, pub_path)) {
         fprintf(stderr, "atlas-sigil: --out and --pub must be different files\n");
         return 2;
     }
-    if (pass_file && (strcmp(out_path, pass_file) == 0 ||
-                      strcmp(pub_path, pass_file) == 0)) {
+    if (pass_file && (paths_collide(out_path, pass_file) ||
+                      paths_collide(pub_path, pass_file))) {
         fprintf(stderr, "atlas-sigil: keygen outputs must not overwrite the passphrase file\n");
         return 2;
     }
@@ -1071,8 +1091,8 @@ static int cmd_keywrap(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: keywrap writes a key file, not stdout\n");
         return 2;
     }
-    if (strcmp(out_path, pass_file) == 0 ||
-        (key_pass_file && strcmp(out_path, key_pass_file) == 0)) {
+    if (paths_collide(out_path, pass_file) ||
+        (key_pass_file && paths_collide(out_path, key_pass_file))) {
         fprintf(stderr, "atlas-sigil: keywrap --out must not overwrite a passphrase file\n");
         return 2;
     }
@@ -1196,6 +1216,17 @@ static int cmd_seal(int argc, char **argv) {
     if (n_pubs && (have_m || have_t || have_p)) {
         fprintf(stderr, "atlas-sigil: --argon2-* options only apply to --seed-file\n");
         return 2;
+    }
+    if (paths_collide(out_path, seed_file) || paths_collide(out_path, sign_key) ||
+        paths_collide(out_path, key_pass_file)) {
+        fprintf(stderr, "atlas-sigil: seal --out must not overwrite a key or passphrase file\n");
+        return 2;
+    }
+    for (size_t pi = 0; pi < n_pubs; pi++) {
+        if (paths_collide(out_path, pub_paths[pi])) {
+            fprintf(stderr, "atlas-sigil: seal --out must not overwrite a recipient public key\n");
+            return 2;
+        }
     }
 
     uint8_t pass[SG2_PASSPHRASE_MAX];
@@ -1326,6 +1357,11 @@ static int cmd_open(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: --key-passphrase-file requires --key\n");
         return 2;
     }
+    if (paths_collide(out_path, seed_file) || paths_collide(out_path, key_path) ||
+        paths_collide(out_path, key_pass_file) || paths_collide(out_path, pub_path)) {
+        fprintf(stderr, "atlas-sigil: open --out must not overwrite a key or passphrase file\n");
+        return 2;
+    }
 
     uint8_t pass[SG2_PASSPHRASE_MAX];
     size_t pass_len = 0;
@@ -1447,6 +1483,11 @@ static int cmd_sign(int argc, char **argv) {
     }
     if (!key_path) {
         fprintf(stderr, "atlas-sigil: sign needs --key PRIVATE\n");
+        return 2;
+    }
+    if (paths_collide(out_path, key_path) || paths_collide(out_path, key_pass_file) ||
+        paths_collide(out_path, in_path)) {
+        fprintf(stderr, "atlas-sigil: sign --out must not overwrite the signing key, passphrase file, or input\n");
         return 2;
     }
     sg2_secret_id sec;

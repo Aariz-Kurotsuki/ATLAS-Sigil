@@ -78,6 +78,11 @@ The **v2 envelope (format `0x02`)** provides:
   key without its passphrase file is refused, as is a passphrase option for a
   plaintext key. `keywrap` encrypts an existing v2 key or changes an
   encrypted key's passphrase atomically (in place allowed).
+- **Atomic, overwrite-safe CLI:** every output is staged and renamed into
+  place, and `seal`/`open`/`sign` plus legacy `encrypt`/`decrypt` refuse to
+  write over the key, seed/passphrase, or recipient public-key files they read
+  (path aliases and symlinks included). `seal`/`open` over `--in` and
+  `keywrap` in place remain allowed.
 
 ML-DSA-65 (FIPS 204) is implemented from scratch in `mldsa.c` and verified
 against 17 official NIST ACVP sample vectors. v0.5 wires it into v2 identities,

@@ -165,12 +165,24 @@ at exit.
   all recipients share one content key (each slot has its own ephemeral X25519 + ML-KEM-768
   exchange). Downgrade protection (M13) is an explicit policy opt-in, not a new wire version.
 
+### Post-M16 follow-up 4: output-overwrite guards
+
+An audit found `open`, `seal`, `sign`, and legacy `encrypt`/`decrypt` could write output over the
+key, seed, or passphrase files they read, including via `./` aliases. A shared `paths_collide`
+helper (literal equality plus device/inode comparison) now refuses those collisions in `src/main.c`,
+while keeping `keywrap` in-place rekeying and `seal`/`open` in-place over `--in` allowed; `sign`
+also refuses to overwrite its input. CLI tests cover each guard, alias cases, positive in-place
+roundtrips, and additional option/file error paths. Docs (`CRYPTO.md` §7, `SPEC.md` §6.1,
+`README.md`, `HARDENING.md` §6) record the behaviour. Verification: `make test` and `make
+sanitize` pass (0 diagnostics), `gcc -fanalyzer`/`clang --analyze` clean on `src/main.c`, release
+binaries rebuilt warning-free at 0.9.0, local commit only.
+
 ## Repository state at end of shift
 
-- `atlas-sigil`: commit `12cc82f` (M16, v0.9.0) is HEAD; full local history M0–M16 is committed
-  (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`, M13 `14677d3`, M14 `c1d2005`, M15 `a40a027`,
-  M16 `12cc82f`). Working tree clean; remote not pushed. `docs/NIGHT_CHECKPOINT.md` holds the
-  per-milestone record and next-step list.
+- `atlas-sigil`: M0–M16 are committed locally (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`,
+  M13 `14677d3`, M14 `c1d2005`, M15 `a40a027`, M16 `12cc82f`). Later local follow-up commits
+  extended fuzz/CLI tests, docs, and output-overwrite guards (see `docs/NIGHT_CHECKPOINT.md`).
+  Remote not pushed. `docs/NIGHT_CHECKPOINT.md` holds the per-milestone record and next-step list.
 - `Bloom-X`: M9 `fc43257`, M10 `fc8a842`; working tree clean; remote not pushed.
 - The original 05:10 shift automation `aut_2b4316072001gIbxQsT6S0HOKc` was deleted after the first
   report; the continuation automation is `aut_2b4d39261001V3TTOAXx7sdYF3` (until 09:23 +06).

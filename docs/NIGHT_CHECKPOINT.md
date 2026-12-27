@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:15
+Updated: 2026-12-27 07:35
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
@@ -460,14 +460,56 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   `make sanitize` ALL PASS, 0 sanitizer diagnostics (GUI skipped); release rebuilt warning-free,
   atlas-sigil / atlas-sigil-gui 0.9.0; working tree committed locally, nothing pushed.
 
+## M16.4 follow-up (output-overwrite guards + CLI error-path tests, 2026-12-27 07:35 +06)
+- Audit found `open`/`seal`/`sign` and legacy `encrypt`/`decrypt` could write their output over
+  the key/seed/passphrase file they read (e.g. `open --key alice.key --in ct --out alice.key`,
+  or an alias like `--out "$TMP/./alice.key"`), which would replace a private key with plaintext
+  on success. `keygen`/`keywrap` already had literal-string guards.
+- `src/main.c`: added `paths_collide(a, b)` (NULL/`-` never collide; string equality first for
+  not-yet-created outputs, then `stat` device/inode equality to catch `./` aliases and symlinks).
+  Applied to:
+  - `cmd_encrypt`/`cmd_decrypt`: refuse `--out` colliding with `--seed-file` ("--out must not
+    overwrite the seed file").
+  - `cmd_keygen`/`cmd_keywrap`: replaced literal `strcmp` checks with `paths_collide` (keywrap
+    keeps its documented `--key`==`--out` in-place exception; keygen keeps `--out`!=`--pub`).
+  - `cmd_seal`: refuse `--out` colliding with `--seed-file`, `--sign-key`,
+    `--key-passphrase-file`, or any `--pub` recipient.
+  - `cmd_open`: refuse `--out` colliding with `--seed-file`, `--key`, `--key-passphrase-file`,
+    or `--pub`.
+  - `cmd_sign`: refuse `--out` colliding with `--key`, `--key-passphrase-file`, or `--in`
+    (signing over the input message would destroy it).
+  `seal`/`open` (and legacy `encrypt`/`decrypt`) may still write in place over `--in` via the
+  atomic staging/rename path.
+- `tests/test_v2_cli.sh`:
+  - New output-overwrite block: every colliding case above tested with real matching inputs,
+    confirming non-zero exit and byte-identical input files; alias case (`$TMP/./file`) for
+    open key, legacy encrypt seed, keygen and keywrap passphrase files; positive in-place
+    `seal`/`open` over `--in` roundtrip still works.
+  - More option/file error paths: second `--pub` missing file leaves no output and preserves an
+    existing output; private key passed as recipient pub fails; plaintext `--sign-key` with
+    `--key-passphrase-file` fails; `keywrap` missing key file, `--argon2-mem` missing value, and
+    `--argon2-time 0` fail with no output; three extra `expect_usage` combinations (`open` with
+    both seed-file and key; `seal --seed-file` with `--sign-key`; `seal --seed-file` with
+    `--key-passphrase-file`).
+  - Legacy `encrypt`/`decrypt` refuse `--out` over the seed file (direct and alias), seed intact.
+- Docs: `docs/CRYPTO.md` §7, `docs/SPEC.md` §6.1 CLI paragraph and `README.md` v2 bullets now
+  state atomic outputs and the overwrite guards + in-place exceptions; `docs/HARDENING.md` §6
+  addendum records the guard review.
+- Verification (2026-12-27 07:35 +06): `sh tests/test_v2_cli.sh ./atlas-sigil` passed; `make test` ALL PASS
+  (sigil2 284, fuzz 432, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97,
+  primitives, legacy CLI/sigil, v2 CLI, GUI argument tests); `make sanitize` ALL PASS, 0
+  sanitizer diagnostics (GUI skipped); `gcc -fanalyzer` and `clang --analyze` on `src/main.c`
+  exit 0 with 0 lines of output; release rebuilt warning-free, atlas-sigil / atlas-sigil-gui
+  0.9.0; working tree committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus docs, fuzz-extension, CLI-boundary and encrypted-key/multi follow-ups are complete
-(v0.9.0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never
-push. Candidate next additive improvements (pick by value/risk):
-(1) re-read the CLI key/passphrase file guards for remaining edge cases (e.g. `seal --pub`
-repeated with one bad public key leaves no output; `open --seed-file` with `--key` rejected;
-argon2 options on `keywrap` without plaintext/new passphrase handled) and add tests where gaps
-exist; (2) check `docs/SPEC.md`/`docs/CRYPTO.md` consistency with all M14–M16 CLI behaviours;
-(3) only if small and clearly useful: an envelope header inspection subcommand (would expose
-mode/flags/count without decrypting) — weigh against bloat; (4) longer fuzz run with more
-recipient iterations as a final soak before the user returns.
+M0–M16 plus docs, fuzz-extension, CLI-boundary, encrypted-key/multi and overwrite-guard
+follow-ups are complete (v0.9.0) and committed locally. Automation expires 09:23 +06; keep
+NIGHT_DONE absent and never push. Candidate next additive improvements (pick by value/risk):
+(1) consistency read of `docs/SPEC.md` vs `docs/CRYPTO.md` vs `src/main.c` for all M14–M16 CLI
+behaviours (guards, defaults, error messages) and fix small drifts; (2) review `tests/test_v2_cli.sh`
+for remaining edge coverage (e.g. `open` stdout staging on failure, `seal` stdout, `sign`/`verify`
+stdin, relative/absolute alias guard for recipient/sign key); (3) only if small and clearly
+useful: an envelope header inspection/dry-run subcommand (expose mode/flags/count without
+decrypting) — weigh against bloat; (4) longer fuzz soak (`./tests/test_sigil2_fuzz 200` or more)
+before the user returns.

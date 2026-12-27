@@ -426,7 +426,11 @@ atlas-sigil bench
 `--in` and `--out` default to stdin/stdout. `open` stages plaintext in a
 temporary file (or an unlinked temporary for stdout) and releases it only
 after every chunk and the optional signature verify; an existing output file
-is preserved on failure. `--sign-key` requires `--pub`; `--pub` may be
+is preserved on failure. Outputs are atomic, and no command writes its output
+over a key, seed/passphrase file, recipient public key, or (for `sign`) its
+input, including equivalent path aliases (same inode/symlink); `seal`/`open`
+and legacy `encrypt`/`decrypt` may still write in place over `--in`, and
+`keywrap` may replace `--key` in place. `--sign-key` requires `--pub`; `--pub` may be
 repeated up to 16 times (one uses recipient mode, two or more use
 multi-recipient mode; any listed recipient key opens; more than 16 is
 rejected before writing); `--argon2-*` options apply only to `--seed-file`

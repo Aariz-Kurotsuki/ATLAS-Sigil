@@ -164,5 +164,11 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   rebuilt warning-free (2026-12-27 07:11–07:14 +06). A longer run (`./tests/test_sigil2_fuzz 200`,
   200 recipient iterations plus the fixed seed/multi loops) produced 1552 checks, 0 failed, about
   20 s in a normal build.
+- **Output-overwrite guards (post-M16.4 review):** `paths_collide` compares literal names and
+  device/inode so outputs cannot replace the key, seed/passphrase, or recipient public-key files
+  read by `keygen`, `keywrap`, `seal`, `open`, `sign`, or legacy `encrypt`/`decrypt`; `sign`
+  also refuses to replace its input. `keywrap` in-place over `--key` and `seal`/`open` in-place
+  over `--in` remain allowed through the atomic staging/rename path. This is a path-level safety
+  check, not a defence against a hostile process racing or renaming files during a command.
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

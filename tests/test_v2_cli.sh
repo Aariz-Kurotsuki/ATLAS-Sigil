@@ -766,6 +766,153 @@ printf 'abc' > "$TMP/abc"
 check_hash "sha256:" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ||
     fail "abc SHA-256"
 
+# ---- output-overwrite guards ----
+# No command may write its output over the key, seed or passphrase file it reads,
+# including through an equivalent path alias such as "$TMP/./file".
+cp "$TMP/alice.key" "$TMP/guard.key"
+cp "$TMP/alice.key" "$TMP/guard-alias.key"
+if "$BIN" open --key "$TMP/guard.key" --pub "$TMP/enc.pub" \
+        --in "$TMP/encsigned.ct" --out "$TMP/guard.key" 2>/dev/null; then
+    fail "open --out overwrote --key"
+fi
+cmp -s "$TMP/guard.key" "$TMP/alice.key" || fail "open modified --key"
+if "$BIN" open --key "$TMP/guard-alias.key" --pub "$TMP/enc.pub" \
+        --in "$TMP/encsigned.ct" --out "$TMP/./guard-alias.key" 2>/dev/null; then
+    fail "open --out alias overwrote --key"
+fi
+cmp -s "$TMP/guard-alias.key" "$TMP/alice.key" || fail "open modified --key via alias"
+cp "$KEYPASS" "$TMP/guard-kp"
+if "$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$TMP/guard-kp" \
+        --in "$TMP/encalice.ct" --out "$TMP/guard-kp" 2>/dev/null; then
+    fail "open --out overwrote --key-passphrase-file"
+fi
+cmp -s "$TMP/guard-kp" "$KEYPASS" || fail "open modified --key-passphrase-file"
+cp "$TMP/enc.pub" "$TMP/guard-signpub"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/guard-signpub" \
+        --in "$TMP/encsigned.ct" --out "$TMP/guard-signpub" 2>/dev/null; then
+    fail "open --out overwrote --pub"
+fi
+cmp -s "$TMP/guard-signpub" "$TMP/enc.pub" || fail "open modified --pub"
+cp "$PASS" "$TMP/guard-openseed"
+if "$BIN" open --seed-file "$TMP/guard-openseed" --in "$TMP/msg.seed.ct" \
+        --out "$TMP/guard-openseed" 2>/dev/null; then
+    fail "open --out overwrote --seed-file"
+fi
+cmp -s "$TMP/guard-openseed" "$PASS" || fail "open modified --seed-file"
+
+cp "$TMP/alice.pub" "$TMP/guard-recip"
+if "$BIN" seal --pub "$TMP/guard-recip" --in "$TMP/msg" \
+        --out "$TMP/guard-recip" 2>/dev/null; then
+    fail "seal --out overwrote --pub"
+fi
+cmp -s "$TMP/guard-recip" "$TMP/alice.pub" || fail "seal modified --pub"
+cp "$TMP/signer.key" "$TMP/guard-signkey"
+if "$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/guard-signkey" \
+        --in "$TMP/msg" --out "$TMP/guard-signkey" 2>/dev/null; then
+    fail "seal --out overwrote --sign-key"
+fi
+cmp -s "$TMP/guard-signkey" "$TMP/signer.key" || fail "seal modified --sign-key"
+cp "$KEYPASS" "$TMP/guard-signkp"
+if "$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/enc.key" \
+        --key-passphrase-file "$TMP/guard-signkp" --in "$TMP/msg" \
+        --out "$TMP/guard-signkp" 2>/dev/null; then
+    fail "seal --out overwrote --key-passphrase-file"
+fi
+cmp -s "$TMP/guard-signkp" "$KEYPASS" || fail "seal modified --key-passphrase-file"
+cp "$PASS" "$TMP/guard-sealseed"
+if "$BIN" seal --seed-file "$TMP/guard-sealseed" --in "$TMP/msg" \
+        --out "$TMP/guard-sealseed" 2>/dev/null; then
+    fail "seal --out overwrote --seed-file"
+fi
+cmp -s "$TMP/guard-sealseed" "$PASS" || fail "seal modified --seed-file"
+
+cp "$TMP/signer.key" "$TMP/guard-sigkey"
+if "$BIN" sign --key "$TMP/guard-sigkey" --in "$TMP/msg" \
+        --out "$TMP/guard-sigkey" 2>/dev/null; then
+    fail "sign --out overwrote --key"
+fi
+cmp -s "$TMP/guard-sigkey" "$TMP/signer.key" || fail "sign modified --key"
+cp "$TMP/msg" "$TMP/guard-sigmsg"
+if "$BIN" sign --key "$TMP/signer.key" --in "$TMP/guard-sigmsg" \
+        --out "$TMP/guard-sigmsg" 2>/dev/null; then
+    fail "sign --out overwrote --in"
+fi
+cmp -s "$TMP/guard-sigmsg" "$TMP/msg" || fail "sign modified --in"
+cp "$KEYPASS" "$TMP/guard-sigkp"
+if "$BIN" sign --key "$TMP/enc.key" --key-passphrase-file "$TMP/guard-sigkp" \
+        --in "$TMP/msg" --out "$TMP/guard-sigkp" 2>/dev/null; then
+    fail "sign --out overwrote --key-passphrase-file"
+fi
+cmp -s "$TMP/guard-sigkp" "$KEYPASS" || fail "sign modified --key-passphrase-file"
+
+# keygen/keywrap also catch path aliases for their passphrase-file guard.
+cp "$KEYPASS" "$TMP/guard-kgpass"
+if "$BIN" keygen --out "$TMP/./guard-kgpass" --pub "$TMP/guard-kg.pub" \
+        --passphrase-file "$TMP/guard-kgpass" --argon2-mem 8192 --argon2-time 1 \
+        2>/dev/null; then
+    fail "keygen --out alias overwrote passphrase file"
+fi
+cmp -s "$TMP/guard-kgpass" "$KEYPASS" || fail "keygen modified passphrase via alias"
+[ ! -e "$TMP/guard-kg.pub" ] || fail "keygen left public key after alias guard"
+cp "$KEYPASS" "$TMP/guard-kwpass"
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$TMP/guard-kwpass" \
+        --out "$TMP/./guard-kwpass" --argon2-mem 8192 --argon2-time 1 \
+        2>/dev/null; then
+    fail "keywrap --out alias overwrote passphrase file"
+fi
+cmp -s "$TMP/guard-kwpass" "$KEYPASS" || fail "keywrap modified passphrase via alias"
+
+# In-place seal/open over --in is still allowed (atomic staging), and failures
+# preserve the original input.
+cp "$TMP/msg" "$TMP/inplace-open.msg"
+"$BIN" seal --seed-file "$PASS" --in "$TMP/inplace-open.msg" \
+    --out "$TMP/inplace-open.msg" || fail "seal in place over --in"
+[ "$(hdr6 "$TMP/inplace-open.msg")" = "415302010100" ] ||
+    fail "in-place seal did not replace input with envelope"
+"$BIN" open --seed-file "$PASS" --in "$TMP/inplace-open.msg" \
+    --out "$TMP/inplace-open.msg" || fail "open in place over --in"
+cmp -s "$TMP/msg" "$TMP/inplace-open.msg" || fail "in-place open roundtrip"
+
+# ---- more option and file error paths ----
+if "$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/no-such-recipient.pub" \
+        --in "$TMP/msg" --out "$TMP/badrecip.ct" 2>/dev/null; then
+    fail "seal accepted a missing recipient public key"
+fi
+[ ! -e "$TMP/badrecip.ct" ] || fail "missing recipient public key left output"
+cp "$TMP/alice.pub" "$TMP/keep-recip.ct"
+if "$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/no-such-recipient.pub" \
+        --in "$TMP/msg" --out "$TMP/keep-recip.ct" 2>/dev/null; then
+    fail "seal accepted a missing recipient public key (existing output)"
+fi
+cmp -s "$TMP/keep-recip.ct" "$TMP/alice.pub" || fail "failed seal modified existing output"
+if "$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/signer.key" \
+        --in "$TMP/msg" --out "$TMP/privrecip.ct" 2>/dev/null; then
+    fail "seal accepted a private key as recipient public key"
+fi
+[ ! -e "$TMP/privrecip.ct" ] || fail "private recipient key left output"
+if "$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/signer.key" \
+        --key-passphrase-file "$KEYPASS" --in "$TMP/msg" \
+        --out "$TMP/plain-signer-pass.ct" 2>/dev/null; then
+    fail "seal accepted --key-passphrase-file for a plaintext signing key"
+fi
+[ ! -e "$TMP/plain-signer-pass.ct" ] || fail "plaintext signing key with passphrase left output"
+if "$BIN" keywrap --key "$TMP/no-such-key" --passphrase-file "$KEYPASS" \
+        --out "$TMP/kw-missing.key" --argon2-mem 8192 --argon2-time 1 2>/dev/null; then
+    fail "keywrap accepted a missing key file"
+fi
+[ ! -e "$TMP/kw-missing.key" ] || fail "keywrap missing key left output"
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" \
+        --out "$TMP/kw-missing-value.key" --argon2-mem 2>/dev/null; then
+    fail "keywrap accepted --argon2-mem without a value"
+fi
+[ ! -e "$TMP/kw-missing-value.key" ] || fail "keywrap missing option value left output"
+if "$BIN" keywrap --key "$TMP/signer.key" --passphrase-file "$KEYPASS" \
+        --out "$TMP/kw-zero-time.key" --argon2-mem 8192 --argon2-time 0 \
+        2>/dev/null; then
+    fail "keywrap accepted --argon2-time 0"
+fi
+[ ! -e "$TMP/kw-zero-time.key" ] || fail "keywrap t=0 left output"
+
 # ---- argument errors ----
 expect_usage() {
     if "$BIN" "$@" >/dev/null 2>&1; then
@@ -787,6 +934,9 @@ expect_usage seal --pub "$TMP/alice.pub" --key-passphrase-file "$KEYPASS" --in "
 expect_usage open --seed-file "$PASS" --key-passphrase-file "$KEYPASS" --in "$TMP/msg.seed.ct" --out "$TMP/u.pt"
 expect_usage seal --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct" --bogus 1
 expect_usage open --seed-file "$PASS" --pub "$TMP/signer.pub" --in "$TMP/msg.rec.ct" --out "$TMP/u.pt"
+expect_usage open --seed-file "$PASS" --key "$TMP/alice.key" --in "$TMP/msg.seed.ct" --out "$TMP/u.pt"
+expect_usage seal --seed-file "$PASS" --sign-key "$TMP/signer.key" --in "$TMP/msg" --out "$TMP/u.ct"
+expect_usage seal --seed-file "$PASS" --key-passphrase-file "$KEYPASS" --in "$TMP/msg" --out "$TMP/u.ct"
 expect_usage hash --bogus
 expect_usage bench extra
 
@@ -799,5 +949,21 @@ printf 'Aa1_.xY9\n' > "$LEGACY_SEED"
 "$BIN" decrypt --seed-file "$LEGACY_SEED" --in "$TMP/legacy.ct" --out "$TMP/legacy.pt" ||
     fail "legacy decrypt"
 cmp -s "$TMP/msg" "$TMP/legacy.pt" || fail "legacy roundtrip"
+cp "$LEGACY_SEED" "$TMP/legacy-guard.seed"
+if "$BIN" encrypt --seed-file "$TMP/legacy-guard.seed" --in "$TMP/msg" \
+        --out "$TMP/legacy-guard.seed" 2>/dev/null; then
+    fail "legacy encrypt --out overwrote seed file"
+fi
+cmp -s "$TMP/legacy-guard.seed" "$LEGACY_SEED" || fail "legacy encrypt modified seed file"
+if "$BIN" decrypt --seed-file "$TMP/legacy-guard.seed" --in "$TMP/legacy.ct" \
+        --out "$TMP/legacy-guard.seed" 2>/dev/null; then
+    fail "legacy decrypt --out overwrote seed file"
+fi
+cmp -s "$TMP/legacy-guard.seed" "$LEGACY_SEED" || fail "legacy decrypt modified seed file"
+if "$BIN" encrypt --seed-file "$LEGACY_SEED" --in "$TMP/msg" \
+        --out "$TMP/./legacy.seed" 2>/dev/null; then
+    fail "legacy encrypt --out alias overwrote seed file"
+fi
+cmp -s "$TMP/legacy.seed" "$TMP/legacy-guard.seed" || fail "legacy reject modified seed file"
 
 echo "v2 CLI tests: all passed"

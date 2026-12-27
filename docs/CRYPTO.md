@@ -595,6 +595,12 @@ atlas-sigil --help
 - `--in -` / omitted reads stdin; `--out -` / omitted writes stdout. For
   `open` to stdout, plaintext is staged in an unlinked temporary file and
   copied only after verification succeeds.
+- Outputs are staged in the destination directory and renamed atomically.
+  No command writes its output over a key, seed/passphrase file, recipient
+  public key, or (for `sign`) its input; path collision checks compare both
+  literal names and device/inode so aliases such as `./key` or symlinks are
+  refused. `seal`/`open` (and legacy `encrypt`/`decrypt`) may still operate in
+  place over `--in`, and `keywrap` may replace `--key` in place.
 - `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 lines for the
   input stream.
 - `bench` prints measured portable-C99 timings (ML-KEM-768, X25519, Ed25519,
