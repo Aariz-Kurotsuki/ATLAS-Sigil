@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Report — atlas-sigil + Bloom-X</title>
+<style>
+  :root {
+    --bg: #070b12;
+    --bg-2: #0b1320;
+    --panel: #0e1726;
+    --panel-2: #111d2f;
+    --line: #1e3045;
+    --line-soft: #172536;
+    --text: #e2edf8;
+    --muted: #93a9bf;
+    --faint: #6c8298;
+    --cyan: #4fd1c5;
+    --blue: #63b3ed;
+    --purple: #b794f4;
+    --amber: #f6c177;
+    --red: #f87171;
+    --green: #68d391;
+    --pink: #f687b3;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 520px at 82% -10%, rgba(79, 209, 197, 0.16), transparent 62%),
+      radial-gradient(900px 520px at 8% 0%, rgba(99, 179, 237, 0.14), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { width: min(1120px, 100% - 2.5rem); margin: 0 auto; }
+  a { color: var(--cyan); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, .mono { font-family: var(--mono); font-size: 0.86em; }
+  code {
+    background: rgba(99, 179, 237, 0.09);
+    border: 1px solid rgba(99, 179, 237, 0.14);
+    padding: 0.08em 0.38em;
+    border-radius: 6px;
+    color: #b9dcf5;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- hero ---------- */
+  .hero { padding: 3.4rem 0 2.2rem; border-bottom: 1px solid var(--line-soft); }
+  .eyebrow {
+    margin: 0 0 0.9rem;
+    text-transform: uppercase;
+    letter-spacing: 0.18em;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--cyan);
+  }
+  h1 {
+    margin: 0 0 1rem;
+    font-size: clamp(2.1rem, 6vw, 3.7rem);
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+    font-weight: 800;
+  }
+  h1 .plus { color: var(--cyan); font-weight: 500; margin: 0 0.12em; }
+  h1 .sub { display: block; color: var(--muted); font-weight: 400; font-size: 0.46em; letter-spacing: -0.01em; margin-top: 0.7rem; }
+  .lede { max-width: 70ch; color: #c5d6e6; font-size: 1.06rem; margin: 0 0 1.5rem; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 0.42rem;
+    border: 1px solid var(--line);
+    background: rgba(14, 23, 38, 0.85);
+    color: var(--muted);
+    padding: 0.32rem 0.72rem;
+    border-radius: 999px;
+    font-size: 0.79rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  .chip b { color: var(--text); font-weight: 700; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(104, 211, 145, 0.16); flex: none; }
+  .dot.amber { background: var(--amber); box-shadow: 0 0 0 3px rgba(246, 193, 119, 0.16); }
+  .dot.pink { background: var(--pink); box-shadow: 0 0 0 3px rgba(246, 135, 179, 0.16); }
+
+  /* ---------- nav ---------- */
+  .toc {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(7, 11, 18, 0.86);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .toc .wrap { display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.55rem 0; scrollbar-width: none; }
+  .toc .wrap::-webkit-scrollbar { display: none; }
+  .toc a {
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.34rem 0.7rem;
+    border-radius: 8px;
+    white-space: nowrap;
+  }
+  .toc a:hover { color: var(--text); background: var(--panel); text-decoration: none; }
+
+  main { padding: 2.2rem 0 3rem; }
+  section { margin-bottom: 3.2rem; scroll-margin-top: 4rem; }
+  .sec-head { display: flex; align-items: baseline; gap: 0.8rem; margin: 0 0 1.1rem; flex-wrap: wrap; }
+  h2 { margin: 0; font-size: 1.32rem; letter-spacing: -0.01em; }
+  .sec-head span { color: var(--faint); font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; }
+  h3 { margin: 0 0 0.5rem; font-size: 1rem; }
+  p { margin: 0 0 0.85rem; }
+  .muted { color: var(--muted); }
+  .small { font-size: 0.85rem; }
+
+  /* ---------- stats ---------- */
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 0.85rem; margin-bottom: 1rem; }
+  .stat {
+    background: linear-gradient(180deg, rgba(17, 29, 47, 0.9), rgba(12, 21, 35, 0.9));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 1rem 1.05rem 0.95rem;
+    position: relative;
+    overflow: hidden;
+  }
+  .stat::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent, var(--cyan)); }
+  .stat .num { font-size: 1.72rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; color: var(--text); font-variant-numeric: tabular-nums; }
+  .stat .label { color: var(--muted); font-size: 0.78rem; font-weight: 600; margin-top: 0.28rem; }
+  .stat .note { color: var(--faint); font-size: 0.72rem; margin-top: 0.22rem; }
+
+  /* ---------- panels ---------- */
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 1.15rem 1.2rem;
+  }
+  .panel + .panel { margin-top: 0.85rem; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; }
+  @media (max-width: 820px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  /* ---------- milestone timeline ---------- */
+  .phase { margin-bottom: 1.35rem; }
+  .phase-title { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.65rem; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); font-weight: 700; }
+  .phase-title::after { content: ""; height: 1px; flex: 1; background: var(--line-soft); }
+  .ms-list { display: grid; gap: 0.62rem; }
+  .ms {
+    display: grid;
+    grid-template-columns: 92px 1fr;
+    gap: 0.85rem;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent, var(--cyan));
+    border-radius: 11px;
+    padding: 0.8rem 0.95rem;
+  }
+  .ms .id { font-weight: 800; font-size: 0.92rem; color: var(--accent, var(--cyan)); letter-spacing: 0.01em; }
+  .ms .commit { display: block; font-family: var(--mono); font-size: 0.7rem; color: var(--faint); margin-top: 0.18rem; }
+  .ms h3 { margin: 0 0 0.22rem; font-size: 0.96rem; }
+  .ms p { margin: 0; color: #c0d2e2; font-size: 0.87rem; }
+  .ms .tags { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.45rem; }
+  .tag { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent, var(--cyan)); background: rgba(79, 209, 197, 0.08); border: 1px solid rgba(79, 209, 197, 0.18); padding: 0.08rem 0.42rem; border-radius: 5px; }
+  @media (max-width: 560px) { .ms { grid-template-columns: 1fr; gap: 0.35rem; } }
+
+  /* ---------- verification pills ---------- */
+  .suite-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.55rem; }
+  .suite {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+    background: var(--panel-2);
+    border: 1px solid var(--line-soft);
+    border-radius: 9px;
+    padding: 0.5rem 0.68rem;
+    font-size: 0.82rem;
+  }
+  .suite .name { color: var(--text); font-weight: 600; }
+  .suite .val { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .suite .ok { color: var(--green); font-weight: 700; }
+  .suite.wide { grid-column: span 2; }
+  @media (max-width: 520px) { .suite.wide { grid-column: span 1; } }
+
+  /* ---------- bars ---------- */
+  .bars { display: grid; gap: 0.62rem; }
+  .bar-row { display: grid; grid-template-columns: minmax(120px, 200px) 1fr auto; gap: 0.65rem; align-items: center; font-size: 0.82rem; }
+  .bar-row .bl { color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+  .bar-row .bv { color: var(--text); font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 0.76rem; white-space: nowrap; }
+  .track { height: 10px; background: #0a1421; border-radius: 999px; overflow: hidden; border: 1px solid var(--line-soft); }
+  .fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--c1, #4fd1c5), var(--c2, #63b3ed)); }
+  .fill.green { --c1: #48bb78; --c2: #68d391; }
+  .fill.amber { --c1: #dd9b43; --c2: #f6c177; }
+  .fill.purple { --c1: #9f7aea; --c2: #b794f4; }
+  .fill.pink { --c1: #d55d8b; --c2: #f687b3; }
+  @media (max-width: 560px) {
+    .bar-row { grid-template-columns: 1fr auto; }
+    .bar-row .bl { grid-column: 1 / -1; }
+  }
+  .bar-group + .bar-group { margin-top: 1.1rem; padding-top: 1rem; border-top: 1px solid var(--line-soft); }
+  .bar-group h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; }
+  .bar-group h3 small { color: var(--faint); font-weight: 500; font-size: 0.75rem; }
+
+  /* ---------- tables ---------- */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.86rem; min-width: 560px; }
+  th, td { text-align: left; padding: 0.62rem 0.8rem; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  th { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; background: rgba(10, 19, 32, 0.7); }
+  tr:last-child td { border-bottom: 0; }
+  td code { font-size: 0.8em; }
+  .nowrap { white-space: nowrap; }
+
+  /* ---------- callout ---------- */
+  .callout {
+    border: 1px solid rgba(246, 193, 119, 0.28);
+    background: linear-gradient(180deg, rgba(246, 193, 119, 0.08), rgba(14, 23, 38, 0.9));
+    border-radius: var(--radius);
+    padding: 1.1rem 1.2rem;
+  }
+  .callout h3 { color: var(--amber); display: flex; align-items: center; gap: 0.45rem; }
+  .callout ul { margin: 0; padding-left: 1.15rem; color: #d3dfeb; }
+  .callout li { margin-bottom: 0.45rem; font-size: 0.88rem; }
+  .callout li:last-child { margin-bottom: 0; }
+  .callout li b { color: var(--text); }
+
+  .two-col { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 0.9rem; }
+  @media (max-width: 820px) { .two-col { grid-template-columns: 1fr; } }
+  .checklist { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+  .checklist li { display: grid; grid-template-columns: 1.3rem 1fr; gap: 0.4rem; font-size: 0.88rem; color: #c9d9e8; }
+  .checklist .n { color: var(--cyan); font-weight: 800; font-family: var(--mono); font-size: 0.8rem; padding-top: 0.08rem; }
+
+  .followups { display: grid; gap: 0.55rem; }
+  .fu { display: grid; grid-template-columns: 54px 1fr; gap: 0.75rem; background: var(--panel); border: 1px solid var(--line); border-radius: 11px; padding: 0.7rem 0.85rem; }
+  .fu .num { font-family: var(--mono); font-weight: 700; color: var(--purple); font-size: 0.78rem; padding-top: 0.15rem; }
+  .fu h3 { margin: 0 0 0.18rem; font-size: 0.9rem; }
+  .fu p { margin: 0; color: #bfd1e1; font-size: 0.84rem; }
+  @media (max-width: 520px) { .fu { grid-template-columns: 1fr; gap: 0.25rem; } }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 0.55rem 1rem; margin-top: 0.7rem; font-size: 0.78rem; color: var(--muted); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 0.38rem; vertical-align: 0; }
+
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.8rem; font-size: 0.86rem; }
+  .kv dt { color: var(--faint); font-weight: 600; }
+  .kv dd { margin: 0; color: #c9d9e8; overflow-wrap: anywhere; }
+
+  footer { border-top: 1px solid var(--line-soft); padding: 1.5rem 0 2.4rem; color: var(--faint); font-size: 0.78rem; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.6rem; }
+
+  @media print {
+    body { background: #fff; color: #111; }
+    .toc { display: none; }
+    .panel, .stat, .ms, .fu, .table-wrap, .callout, .suite { background: #fff; border-color: #ccc; }
+    .stat .num, h1, h2, h3 { color: #111; }
+    .muted, .lede, .ms p, .fu p, .suite .val { color: #333; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Night shift report · 2026-12-27</p>
+    <h1>atlas-sigil <span class="plus">+</span> Bloom-X
+      <span class="sub">From-scratch post-quantum cryptography suite, pure-language crypto library, and AOT compiler</span>
+    </h1>
+    <p class="lede">Milestones M0–M16 plus thirteen follow-ups: hybrid X25519 + ML-KEM-768 envelopes, ML-DSA-65 signatures alongside Ed25519, Argon2id passphrase and encrypted-key support, multi-recipient mode, header inspection, and an additive Bloom-X crypto library with a standalone x86-64 ahead-of-time compiler.</p>
+    <div class="chips">
+      <span class="chip"><span class="dot"></span> atlas-sigil <b>0.9.0</b></span>
+      <span class="chip"><span class="dot"></span> atlas-sigil-gui <b>0.9.0</b></span>
+      <span class="chip"><span class="dot amber"></span> Local commits only · <b>nothing pushed</b></span>
+      <span class="chip"><span class="dot pink"></span> <b>Not audited</b> · experimental</span>
+      <span class="chip">Workspaces: <b>atlas-sigil</b>, <b>Bloom-X</b></span>
+    </div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Report sections">
+  <div class="wrap">
+    <a href="#stats">Overview</a>
+    <a href="#milestones">Milestones</a>
+    <a href="#envelope">Envelope</a>
+    <a href="#verification">Verification</a>
+    <a href="#fuzz">Fuzz &amp; benchmarks</a>
+    <a href="#bloomx">Bloom-X</a>
+    <a href="#followups">Follow-ups</a>
+    <a href="#limits">Honest limits</a>
+    <a href="#repo">Repository state</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+  <!-- ================= STATS ================= -->
+  <section id="stats" aria-label="Key results">
+    <div class="stat-grid">
+      <div class="stat" style="--accent: var(--cyan)">
+        <div class="num">M0–M16</div>
+        <div class="label">Complete + 13 follow-ups</div>
+        <div class="note">13 milestone commits, all local</div>
+      </div>
+      <div class="stat" style="--accent: var(--blue)">
+        <div class="num">330</div>
+        <div class="label">sigil2 library checks</div>
+        <div class="note">0 failed · up from 150 at M7</div>
+      </div>
+      <div class="stat" style="--accent: var(--green)">
+        <div class="num">3,652</div>
+        <div class="label">Fuzz checks in final soak</div>
+        <div class="note">500 recipient iterations · 0 failed</div>
+      </div>
+      <div class="stat" style="--accent: var(--purple)">
+        <div class="num">24</div>
+        <div class="label">Official ACVP vectors passing</div>
+        <div class="note">17 ML-DSA-65 + 7 ML-KEM-768</div>
+      </div>
+      <div class="stat" style="--accent: var(--amber)">
+        <div class="num">0</div>
+        <div class="label">Sanitizer diagnostics</div>
+        <div class="note">ASan + UBSan + LSan · clean build</div>
+      </div>
+      <div class="stat" style="--accent: var(--pink)">
+        <div class="num">0</div>
+        <div class="label">Remote pushes</div>
+        <div class="note">Everything committed locally only</div>
+      </div>
+    </div>
+    <div class="panel small muted">
+      <b>Framing:</b> “quantum-hard” follows standard hybrid post-quantum practice — X25519 + ML-KEM-768 for confidentiality, Argon2id for passphrases, XChaCha20-Poly1305 AEAD, Ed25519 + ML-DSA-65 for signatures — implemented from scratch and checked against RFC / NIST / ACVP vectors. It is not a claim of a cryptographic breakthrough or a formal proof, and the composition has not been externally reviewed. Do not protect real secrets with these builds yet.
+    </div>
+  </section>
+
+  <!-- ================= MILESTONES ================= -->
+  <section id="milestones">
+    <div class="sec-head"><h2>Milestones</h2><span>atlas-sigil · C99 engine + CLI + GTK3 GUI</span></div>
+
+    <div class="phase">
+      <div class="phase-title">Foundations · M1–M6</div>
+      <div class="ms-list">
+        <article class="ms" style="--accent: var(--cyan)">
+          <div><span class="id">M1–M3</span><span class="commit">4e2c0e0</span></div>
+          <div>
+            <h3>Hashes, MACs, stream cipher &amp; AEAD</h3>
+            <p>From-scratch SHA-256/512, HMAC, HKDF (43 tests); Keccak/SHA-3/SHAKE (24); ChaCha20, HChaCha20, Poly1305 and (X)ChaCha20-Poly1305 (35). RFC / NIST vectors.</p>
+            <div class="tags"><span class="tag">RFC / NIST vectors</span><span class="tag">102 checks</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--cyan)">
+          <div><span class="id">M4</span><span class="commit">ddbc11f</span></div>
+          <div>
+            <h3>BLAKE2b &amp; Argon2</h3>
+            <p>From-scratch BLAKE2b (21 tests) and Argon2d/i/id (22 tests) against RFC 7693 / RFC 9106 vectors.</p>
+            <div class="tags"><span class="tag">RFC 7693</span><span class="tag">RFC 9106</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--cyan)">
+          <div><span class="id">M5</span><span class="commit">45a4866</span></div>
+          <div>
+            <h3>X25519 &amp; Ed25519</h3>
+            <p>From-scratch curve implementation with 97 checks against RFC 7748 / RFC 8032 vectors.</p>
+            <div class="tags"><span class="tag">RFC 7748</span><span class="tag">RFC 8032</span><span class="tag">97 checks</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--cyan)">
+          <div><span class="id">M6</span><span class="commit">cacaed3</span></div>
+          <div>
+            <h3>ML-KEM-768</h3>
+            <p>From-scratch FIPS 203 key encapsulation: 17 checks including 7 official NIST ACVP vectors seeded from <code>usnistgov/ACVP-Server</code>.</p>
+            <div class="tags"><span class="tag">FIPS 203</span><span class="tag">7 ACVP vectors</span></div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-title">v2 “Constellation” envelope · M7–M8</div>
+      <div class="ms-list">
+        <article class="ms" style="--accent: var(--blue)">
+          <div><span class="id">M7</span><span class="commit">d716732</span></div>
+          <div>
+            <h3>v2 envelope, format 0x02</h3>
+            <p>Hybrid X25519 + ML-KEM-768 recipient mode, Argon2id passphrase mode, 1 MiB chunked XChaCha20-Poly1305 streaming AEAD, optional Ed25519 signature; <code>keygen</code>/<code>sign</code>/<code>verify</code>/<code>hash</code>/<code>bench</code> CLI. Version 0.4.0; 150 library tests plus CLI script.</p>
+            <div class="tags"><span class="tag">Hybrid KEM</span><span class="tag">Streaming AEAD</span><span class="tag">Additive to legacy</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--amber)">
+          <div><span class="id">M8</span><span class="commit">a35cbcf</span></div>
+          <div>
+            <h3>Hardening</h3>
+            <p>Deterministic fuzz harness (312 checks at M8), ASan + UBSan green, gcc <code>-fanalyzer</code> and clang analyzer clean, zero-length memcpy UBSan fix, fd-handling fix, <code>docs/HARDENING.md</code> review notes.</p>
+            <div class="tags"><span class="tag">Sanitizers</span><span class="tag">Static analysis</span></div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-title">Post-quantum signatures &amp; key protection · M11–M15</div>
+      <div class="ms-list">
+        <article class="ms" style="--accent: var(--purple)">
+          <div><span class="id">M11</span><span class="commit">e517334</span></div>
+          <div>
+            <h3>ML-DSA-65, FIPS 204, from scratch</h3>
+            <p><code>src/mldsa.{c,h}</code>: 67 checks including 17 official NIST ACVP sample vectors (keyGen, sigGen, sigVer).</p>
+            <div class="tags"><span class="tag">FIPS 204</span><span class="tag">17 ACVP vectors</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--purple)">
+          <div><span class="id">M12</span><span class="commit">28860e1</span></div>
+          <div>
+            <h3>Hybrid Ed25519 + ML-DSA-65 signatures</h3>
+            <p>Hybrid identities <code>ASK2</code>/<code>ASP2</code> (2,501 / 3,205 bytes), self-framing 5,363-byte <code>ASG2</code> trailers and <code>ASS1</code> detached signatures (alg 2); legacy 102-byte v1 signatures remain readable. CLI, bench, docs. v0.5.0.</p>
+            <div class="tags"><span class="tag">Hybrid signatures</span><span class="tag">Legacy compatible</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--purple)">
+          <div><span class="id">M12.1</span><span class="commit">ba69675</span></div>
+          <div>
+            <h3>Hedged ML-DSA-65 signing</h3>
+            <p>CLI seeds ML-DSA-65 signing with OS randomness (<code>sign_mldsa_rnd</code>); library default stays deterministic; wire format unchanged. v0.5.1.</p>
+            <div class="tags"><span class="tag">CLI hardening</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--amber)">
+          <div><span class="id">M13</span><span class="commit">14677d3</span></div>
+          <div>
+            <h3>Downgrade protection</h3>
+            <p>v2 public identities refuse legacy Ed25519-only trailers/signatures by default; explicit opt-in via bare v1 key or <code>--allow-legacy-signature</code> with stderr warning. v0.6.0.</p>
+            <div class="tags"><span class="tag">Policy opt-in</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--amber)">
+          <div><span class="id">M14</span><span class="commit">c1d2005</span></div>
+          <div>
+            <h3>Encrypted private key files (ASKE)</h3>
+            <p>2,574-byte <code>ASKE</code>: Argon2id with seed-mode bounds + XChaCha20-Poly1305 over the <code>ASK2</code> bundle, 57-byte header as AAD. <code>keygen --passphrase-file</code>, <code>--key-passphrase-file</code> on seal/open/sign; wrong passphrase and tamper fail closed. v0.7.0.</p>
+            <div class="tags"><span class="tag">Key at rest</span><span class="tag">Fail closed</span></div>
+          </div>
+        </article>
+        <article class="ms" style="--accent: var(--amber)">
+          <div><span class="id">M15</span><span class="commit">a40a027</span></div>
+          <div>
+            <h3><code>keywrap</code> command</h3>
+            <p>Encrypt an existing plaintext v2 key or rekey an <code>ASKE</code> key under a new passphrase with fresh Argon2id parameters, atomically; in-place allowed. Refuses legacy <code>ASK1</code>, <code>--out -</code>, outputs equal to passphrase files; <code>keygen</code> also refuses to overwrite its passphrase file. v0.8.0.</p>
+            <div class="tags"><span class="tag">Atomic</span><span class="tag">Overwrite-safe</span></div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-title">Multi-recipient envelopes · M16 → v0.9.0</div>
+      <div class="ms-list">
+        <article class="ms" style="--accent: var(--green)">
+          <div><span class="id">M16</span><span class="commit">12cc82f</span></div>
+          <div>
+            <h3>Mode 0x03: multi-recipient envelopes</h3>
+            <p>Header <code>18 + 1168·n</code> bytes (1–16 slots of <code>epk(32) || mlkem_ct(1088) || wrapped_ck(32) || tag(16)</code>). A random content key per envelope is wrapped per recipient with HKDF-SHA512 (salt = zeroed-wrap header, info <code>ATLAS-SIGIL-V2 multi-wrap</code>, L = 56) + XChaCha20-Poly1305 (AAD = zeroed-wrap header). Any listed recipient opens; signatures allowed in recipient/multi modes; CLI <code>seal</code> accepts repeated <code>--pub</code> (max 16). 43 new library checks (284 total) + CLI tests.</p>
+            <div class="tags"><span class="tag">Up to 16 recipients</span><span class="tag">Mode 0x03</span><span class="tag">v0.9.0</span></div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="panel small muted">
+      <b>Documentation &amp; compatibility:</b> docs commits <code>fe8e917</code>, <code>831ad42</code> capture the checkpoint through M10 and later follow-ups. Legacy v0/v0.1 ciphertext, CLI and GUI still work; v2 is additive. The engine and CLI depend only on C99 + libc + POSIX; the GUI uses the existing GTK3. No OpenSSL or third-party crypto is linked into the shipped engine — OpenSSL/Python were used only for independent cross-checks where noted.
+    </div>
+  </section>
+
+  <!-- ================= ENVELOPE ================= -->
+  <section id="envelope">
+    <div class="sec-head"><h2>v2 envelope at a glance</h2><span>Format 0x02 · modes 0x01–0x03 · additive wire design</span></div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h3>Header sizes</h3>
+        <div class="bars">
+          <div class="bar-row">
+            <div class="bl">Seed header · 46 B</div>
+            <div class="track"><div class="fill" style="width: 0.3%"></div></div>
+            <div class="bv">46 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl">Recipient header · 1,134 B</div>
+            <div class="track"><div class="fill" style="width: 6.1%"></div></div>
+            <div class="bv">1,134 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl">Multi header, 1 slot · 1,186 B</div>
+            <div class="track"><div class="fill green" style="width: 6.3%"></div></div>
+            <div class="bv">1,186 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl">Multi header, 16 slots · 18,706 B</div>
+            <div class="track"><div class="fill green" style="width: 100%"></div></div>
+            <div class="bv">18,706 B</div>
+          </div>
+        </div>
+        <p class="small muted" style="margin-top: 0.85rem">Fixed header (14 B): magic <code>AS</code> · version <code>0x02</code> · suite <code>0x01</code> · mode · flags · chunk size (LE32) · reserved (LE32). Multi header = fixed 14 + count LE32 (4) + n × 1168 B. <code>inspect</code> reports these fields as unauthenticated metadata.</p>
+      </div>
+
+      <div class="panel">
+        <h3>Artifact sizes</h3>
+        <div class="bars">
+          <div class="bar-row">
+            <div class="bl">Legacy detached signature · 102 B</div>
+            <div class="track"><div class="fill purple" style="width: 1.9%"></div></div>
+            <div class="bv">102 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl"><code>ASK2</code> secret identity · 2,501 B</div>
+            <div class="track"><div class="fill" style="width: 46.6%"></div></div>
+            <div class="bv">2,501 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl"><code>ASKE</code> encrypted key · 2,574 B</div>
+            <div class="track"><div class="fill amber" style="width: 48.0%"></div></div>
+            <div class="bv">2,574 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl"><code>ASP2</code> public identity · 3,205 B</div>
+            <div class="track"><div class="fill" style="width: 59.8%"></div></div>
+            <div class="bv">3,205 B</div>
+          </div>
+          <div class="bar-row">
+            <div class="bl">Hybrid trailer / signature · 5,363 B</div>
+            <div class="track"><div class="fill purple" style="width: 100%"></div></div>
+            <div class="bv">5,363 B</div>
+          </div>
+        </div>
+        <p class="small muted" style="margin-top: 0.85rem">Hybrid signatures combine Ed25519 + ML-DSA-65 (alg 2) in a self-framing trailer; legacy Ed25519-only 102-byte v1 artifacts remain readable with v1 public keys. Multi-recipient slots store no recipient public keys and add 1,168 B per recipient.</p>
+      </div>
+    </div>
+
+    <div class="table-wrap" style="margin-top: 0.9rem">
+      <table>
+        <thead>
+          <tr><th>Mode</th><th>Header</th><th>Cryptography</th><th>Notes</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="nowrap"><code>0x01</code> seed</td>
+            <td class="nowrap">46 B</td>
+            <td>Argon2id → HKDF-SHA512 → XChaCha20-Poly1305 chunks</td>
+            <td>Passphrase 16–256 bytes, random 16-byte salt, default 64 MiB / t=3 / p=1 (accepted 8–256 MiB); signing refused in seed mode.</td>
+          </tr>
+          <tr>
+            <td class="nowrap"><code>0x02</code> recipient</td>
+            <td class="nowrap">1,134 B</td>
+            <td>Ephemeral X25519 + ML-KEM-768 → HKDF-SHA512 → chunks</td>
+            <td>Requires breaking both X25519 and ML-KEM-768; optional hybrid signature trailer.</td>
+          </tr>
+          <tr>
+            <td class="nowrap"><code>0x03</code> multi</td>
+            <td class="nowrap">18 + 1168·n B<br>max 18,706 B</td>
+            <td>Random content key; per-slot hybrid KEM wrap → HKDF-SHA512 + XChaCha20-Poly1305</td>
+            <td>1–16 recipients; any listed key opens; slots tried sequentially; all recipients share one content key; full header bound as AAD.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= VERIFICATION ================= -->
+  <section id="verification">
+    <div class="sec-head"><h2>Verification actually run</h2><span>Clean build · 2026-12-27</span></div>
+
+    <div class="panel">
+      <h3>atlas-sigil test suites</h3>
+      <div class="suite-grid">
+        <div class="suite"><span class="name">SHA-2 / HMAC / HKDF</span><span class="val"><b>43</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">Keccak / SHA-3 / SHAKE</span><span class="val"><b>24</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">ChaCha / Poly1305 / AEAD</span><span class="val"><b>35</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">BLAKE2b</span><span class="val"><b>21</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">Argon2</span><span class="val"><b>22</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">X25519 / Ed25519</span><span class="val"><b>97</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">ML-KEM-768</span><span class="val"><b>17</b> · 7 ACVP <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">ML-DSA-65</span><span class="val"><b>67</b> · 17 ACVP <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">sigil2 library</span><span class="val"><b>330</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">sigil2 fuzz (default)</span><span class="val"><b>432</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">Fuzz soak (500 iters)</span><span class="val"><b>3,652</b> <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">Legacy CLI / message</span><span class="val">script <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">v2 CLI script</span><span class="val">script <span class="ok">✓</span></span></div>
+        <div class="suite"><span class="name">GUI argument tests</span><span class="val">script <span class="ok">✓</span></span></div>
+        <div class="suite wide"><span class="name">Core / codec / engine / message primitive suites</span><span class="val">all passed <span class="ok">✓</span></span></div>
+        <div class="suite wide"><span class="name">Sanitizers (ASan + UBSan + LSan)</span><span class="val"><b>0</b> diagnostics <span class="ok">✓</span></span></div>
+        <div class="suite wide"><span class="name">Static analysis — <code>gcc -fanalyzer</code> · <code>clang --analyze</code></span><span class="val">clean on <code>src/main.c</code> · <span class="ok">✓</span></span></div>
+        <div class="suite wide"><span class="name">Clean build — <code>make clean &amp;&amp; make test</code> → <code>make</code></span><span class="val">warning-free · <span class="ok">✓</span></span></div>
+      </div>
+    </div>
+
+    <div class="two-col" style="margin-top: 0.9rem">
+      <div class="panel">
+        <h3>Final verification state</h3>
+        <dl class="kv">
+          <dt>Release</dt><dd><code>atlas-sigil 0.9.0</code> · <code>atlas-sigil-gui 0.9.0</code>, rebuilt warning-free</dd>
+          <dt>make test</dt><dd>ALL PASS, exit 0 — includes GUI argument tests after GUI rebuild</dd>
+          <dt>make sanitize</dt><dd>ALL PASS, 0 sanitizer diagnostics (GUI skipped by design)</dd>
+          <dt>Clean build</dt><dd><code>make clean &amp;&amp; make test</code> rebuilt and passed all test binaries from scratch (GUI skip until rebuilt), followed by <code>make</code> and a full <code>make test</code></dd>
+          <dt>Static analysis</dt><dd><code>gcc -fanalyzer</code> and <code>clang --analyze</code> clean on unchanged <code>src/main.c</code>; earlier run on all 12 <code>src/*.c</code> clean at M8</dd>
+          <dt>Legacy paths</dt><dd>v0/v0.1 ciphertext, CLI and GUI still work; legacy 102-byte signatures and envelopes readable with v1 keys</dd>
+        </dl>
+      </div>
+      <div class="panel">
+        <h3>Notable bugs caught &amp; fixed</h3>
+        <ul class="checklist">
+          <li><span class="n">M8</span><span>UBSan found a zero-length <code>memcpy</code> with a NULL pointer in the streaming update path (HKDF); SHA-256/512 update now returns early on length 0.</span></li>
+          <li><span class="n">M8</span><span>Possible fd leak when stdin is closed at startup (<code>open()</code> returning fd 0 mistaken for stdin); fixed with owned fd ≥ 3 and explicit close tracking.</span></li>
+          <li><span class="n">M10</span><span>Bloom-X compiler bring-up bugs: RSP/R12 SIB addressing, prologue zeroing, <code>INT64_MIN / -1</code>, mmap error check, negative string-index reload, <code>setcc</code> inversion, <code>not</code> codegen, <code>list.push</code> clobbering RDI (SIGSEGV), fuzzer loop-counter assignment.</span></li>
+          <li><span class="n">F10</span><span>First sanitizer run of the new header-validation test caught a stack-buffer-overflow read in the test itself (24/16-byte length on a 14-byte buffer); fixed, rerun clean.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= FUZZ + BENCH ================= -->
+  <section id="fuzz">
+    <div class="sec-head"><h2>Fuzz soak &amp; benchmarks</h2><span>Measured in this workspace</span></div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <div class="bar-group">
+          <h3>Fuzz soak progression <small>checks passed · 0 failed each run</small></h3>
+          <div class="bars">
+            <div class="bar-row">
+              <div class="bl">Default · 40 recipient iters · ~6.0 s</div>
+              <div class="track"><div class="fill" style="width: 11.8%"></div></div>
+              <div class="bv">432</div>
+            </div>
+            <div class="bar-row">
+              <div class="bl">200 recipient iters · ~20 s</div>
+              <div class="track"><div class="fill" style="width: 42.5%"></div></div>
+              <div class="bv">1,552</div>
+            </div>
+            <div class="bar-row">
+              <div class="bl">300 recipient iters · ~28.6 s</div>
+              <div class="track"><div class="fill" style="width: 61.7%"></div></div>
+              <div class="bv">2,252</div>
+            </div>
+            <div class="bar-row">
+              <div class="bl">500 recipient iters · ~45.7 s</div>
+              <div class="track"><div class="fill green" style="width: 100%"></div></div>
+              <div class="bv">3,652</div>
+            </div>
+          </div>
+          <p class="small muted" style="margin-top: 0.8rem">Each run also executes fixed seed-mode (8) and multi-recipient (12) loops. Harness covers signed and unsigned recipient/multi roundtrips, 0 / small / 1 MiB-boundary / random sizes up to ~2 MiB, exact envelope-size formula, bit flips, truncations, trailing bytes, non-recipient rejection; all negatives must fail closed.</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="bar-group">
+          <h3>Primitive latency <small>ms · M8 bench · portable C99</small></h3>
+          <div class="bars">
+            <div class="bar-row"><div class="bl">X25519</div><div class="track"><div class="fill" style="width: 24.2%"></div></div><div class="bv">0.236 ms</div></div>
+            <div class="bar-row"><div class="bl">ML-KEM-768 keygen</div><div class="track"><div class="fill" style="width: 36.1%"></div></div><div class="bv">0.352 ms</div></div>
+            <div class="bar-row"><div class="bl">ML-KEM-768 encaps</div><div class="track"><div class="fill" style="width: 40.5%"></div></div><div class="bv">0.395 ms</div></div>
+            <div class="bar-row"><div class="bl">ML-KEM-768 decaps</div><div class="track"><div class="fill" style="width: 42.0%"></div></div><div class="bv">0.410 ms</div></div>
+            <div class="bar-row"><div class="bl">Ed25519 keygen</div><div class="track"><div class="fill" style="width: 42.8%"></div></div><div class="bv">0.418 ms</div></div>
+            <div class="bar-row"><div class="bl">Ed25519 sign</div><div class="track"><div class="fill amber" style="width: 89.8%"></div></div><div class="bv">0.876 ms</div></div>
+            <div class="bar-row"><div class="bl">Ed25519 verify</div><div class="track"><div class="fill amber" style="width: 100%"></div></div><div class="bv">0.976 ms</div></div>
+          </div>
+        </div>
+        <div class="bar-group">
+          <h3>Throughput <small>MiB/s</small></h3>
+          <div class="bars">
+            <div class="bar-row"><div class="bl">XChaCha20-Poly1305</div><div class="track"><div class="fill green" style="width: 100%"></div></div><div class="bv">133.1 MiB/s</div></div>
+            <div class="bar-row"><div class="bl">SHA-256</div><div class="track"><div class="fill green" style="width: 68.3%"></div></div><div class="bv">90.9 MiB/s</div></div>
+            <div class="bar-row"><div class="bl">SHA3-256</div><div class="track"><div class="fill green" style="width: 25.2%"></div></div><div class="bv">33.5 MiB/s</div></div>
+          </div>
+          <p class="small muted" style="margin-top: 0.8rem">Argon2id default (65,536 KiB, t=3, p=1): <b>832.8 ms</b>. Bench is a primitive timing printout on this machine, not a cross-platform guarantee.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= BLOOM-X ================= -->
+  <section id="bloomx">
+    <div class="sec-head"><h2>Bloom-X</h2><span>Pure-language crypto + AOT compiler · separate local commits</span></div>
+    <div class="grid-2">
+      <div class="panel" style="border-top: 3px solid var(--blue)">
+        <h3>M9 · <code>bloomx/stdlib/sigil.bx</code> <span class="commit mono" style="color: var(--faint); font-weight: 400; font-size: 0.78rem;">fc43257</span></h3>
+        <p>Pure-BloomX SHA-256, HMAC, HKDF, HChaCha20, ChaCha20, Poly1305, ChaCha20-Poly1305, XChaCha20-Poly1305 and hex helpers. RFC / FIPS vector test <code>examples/03-stdlib/test_sigil.bx</code> prints <code>sigil tests: all passed</code> (~1.0 s, cached and uncached). No core changes.</p>
+        <div class="tags"><span class="tag">Pure language</span><span class="tag">Vector tested</span><span class="tag">Additive</span></div>
+      </div>
+      <div class="panel" style="border-top: 3px solid var(--purple)">
+        <h3>M10 · <code>bloomx/tools/bxaot/</code> <span class="commit mono" style="color: var(--faint); font-weight: 400; font-size: 0.78rem;">fc8a842</span></h3>
+        <p>Additive C99 ahead-of-time compiler for a statically typed Bloom-X subset, emitting a freestanding Linux x86-64 static ELF directly (own lexer, parser, typechecker, x86-64 emitter, runtime helpers, ELF writer; no assembler, linker or libc). 108 passed, 0 failed (67 native: 23 golden, 2 local, 17 traps, 25 compile errors; 40 differential against the Bloom-X VM; fuzzer). 100-case differential fuzz passed. Sanitizers clean. Built warning-free with gcc 16.2.1 under <code>-Wall -Wextra -Wpedantic -Wshadow -Wconversion</code>.</p>
+        <div class="tags"><span class="tag">x86-64 ELF</span><span class="tag">108 checks</span><span class="tag">No libc</span></div>
+      </div>
+    </div>
+    <div class="panel small muted" style="margin-top: 0.9rem">
+      <b>Supported subset:</b> i64 ints, bool, byte-oriented str, int-only lists with value semantics, void returns, <code>letx</code>/assignment/index assignment, <code>if/elif/else</code>, <code>cycle while/N/each</code>, <code>break/continue</code>, <code>&lt;~</code>, up to 6 parameters, hoisted functions incl. mutual recursion, comments, built-ins <code>write</code>, <code>str.len/bytes/char</code>, <code>list.len/push/pop</code>. Runtime checks cover bounds (including negative indices), signed overflow on add/sub/mul/neg, div/mod by zero, <code>INT64_MIN/-1</code>, empty <code>list.pop</code>, stack depth &gt; 4096, and 1 GiB bump-heap OOM; traps print <code>bxaot runtime error: …</code> to stderr and exit 70.
+    </div>
+  </section>
+
+  <!-- ================= FOLLOW-UPS ================= -->
+  <section id="followups">
+    <div class="sec-head"><h2>Post-M16 follow-ups</h2><span>Additive tests, guards, inspection &amp; documentation · M16.4–M16.13</span></div>
+    <div class="followups">
+      <article class="fu">
+        <div class="num">F4</div>
+        <div>
+          <h3>Output-overwrite guards</h3>
+          <p>Shared <code>paths_collide</code> (literal equality plus device/inode comparison) prevents <code>open</code>, <code>seal</code>, <code>sign</code> and legacy <code>encrypt</code>/<code>decrypt</code> from writing output over key, seed or passphrase inputs, including via <code>./</code> aliases and symlinks. In-place <code>keywrap</code> and in-place <code>seal</code>/<code>open</code> over <code>--in</code> stay allowed; <code>sign</code> also refuses to overwrite its input. CLI tests added; docs updated.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F5</div>
+        <div>
+          <h3><code>inspect</code> header metadata + docs consistency</h3>
+          <p>New <code>atlas-sigil inspect [--in FILE]</code> validates and prints v2 header metadata — envelope, mode, signed flag, recipient count, header size — without decrypting or authenticating the payload. CLI tests cover seed/recipient/multi headers (including stdin), tampered payload honesty, truncated headers, bad fixed-header fields, signed-in-seed, invalid multi counts, non-v2 input. Help wording corrected to <code>format 0x02, modes 0x01-0x03</code>.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F6</div>
+        <div>
+          <h3>Long fuzz soak &amp; record cleanup</h3>
+          <p><code>./tests/test_sigil2_fuzz 300</code> passed 2,252 checks, 0 failed (~28.6 s). Corrected stale statements in the checkpoint (report current through M16 + follow-ups; M11 suite wiring happened in M12).</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F7</div>
+        <div>
+          <h3>Signed multi-recipient stdin/stdout test</h3>
+          <p>CLI coverage for a signed multi-recipient envelope created and opened purely through stdin/stdout (header/size checked, roundtrip verified); confirmed a wrong-signer failure releases zero bytes to stdout.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F8</div>
+        <div>
+          <h3>CLI synopsis consistency</h3>
+          <p>Fixed <code>CRYPTO.md</code> §7 synopsis: <code>open</code> key passphrase option belongs with <code>--key</code> (not only under <code>--pub</code>), and <code>seal</code> split into seed form (with <code>--argon2-*</code>) and recipient form to match <code>SPEC.md</code> and the implementation.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F9</div>
+        <div>
+          <h3>Library-level 16-recipient maximum test</h3>
+          <p>Full 16-recipient envelope coverage: exact header/envelope size (18,706-byte header) and LE32 count, opening from first, middle and last slot, non-recipient rejection, and exact error strings for header counts 0/17 and mismatched recipient keys. Library checks → 290.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F10</div>
+        <div>
+          <h3>Library header-validation error suite</h3>
+          <p><code>test_header_errors()</code> asserts exact fail-closed errors for empty input, truncated fixed headers, seed header missing its body and 45-byte boundary, truncated recipient/multi headers, signed flag in seed mode, signed headers without expected signer, and bad magic/version/suite/mode/flags/chunk-size/reserved fields. Library checks → 310. Sanitizers caught a stack-buffer-overflow read in the new test itself; fixed and rerun clean.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F11</div>
+        <div>
+          <h3>Library seed-header Argon2 bounds &amp; passphrase length</h3>
+          <p>Exact-error checks for seed-header Argon2id m/t/p bounds (below/above limits and minimum accepted boundary) and passphrase length (15/257/missing), built with a <code>mk_seed_hdr()</code> helper. Library checks → 320.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F12</div>
+        <div>
+          <h3>Pre-return fuzz soak</h3>
+          <p><code>./tests/test_sigil2_fuzz 500</code> passed 3,652 checks, 0 failed (~45.7 s; 500 recipient iterations plus fixed seed 8 and multi 12 loops). Main docs had no stale test-count references; working tree clean at 0.9.0.</p>
+        </div>
+      </article>
+      <article class="fu">
+        <div class="num">F13</div>
+        <div>
+          <h3>Keyfile ASKE bounds &amp; exact errors</h3>
+          <p>Argon2id lower/upper bounds for <code>sg2_keyfile_wrap</code> / <code>sg2_keyfile_unwrap</code>, 257-byte passphrase rejection on wrap and unwrap, and exact error-message assertions across all existing keyfile failure paths. Library checks → 330.</p>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ================= LIMITS ================= -->
+  <section id="limits">
+    <div class="sec-head"><h2>Honest limits &amp; framing</h2><span>Read before relying on any of this</span></div>
+    <div class="callout">
+      <h3>Not a breakthrough, not audited, not for real secrets yet</h3>
+      <ul>
+        <li><b>“Quantum-hard” framing:</b> standard hybrid post-quantum practice — X25519 + ML-KEM-768 for recipient confidentiality, Argon2id for passphrases, XChaCha20-Poly1305 AEAD, Ed25519 signatures — implemented from scratch and checked against RFC/NIST/ACVP vectors. This is not a new cryptographic breakthrough or a proof that a quantum computer cannot break it. The v2 composition (“Constellation” envelope) is novel and has not been externally reviewed.</li>
+        <li><b>Not audited, no formal verification, no side-channel proof.</b> Argon2’s memory access pattern is data-dependent by design; constant-time review was best-effort only.</li>
+        <li><b>Legacy v0.1 seeds</b> are short and use a fast custom KDF; kept for compatibility only.</li>
+        <li><b>Vector coverage:</b> ML-KEM-768 has the 7 official ACVP cases plus internal consistency checks; ML-DSA-65 has 17 official ACVP sample cases plus internal checks. Passing sample vectors and negative tests is not an exhaustive validation suite or a security proof.</li>
+        <li><b>M11–M16 artifacts remain unaudited:</b> ML-DSA-65, hybrid identities/trailers/detached signatures, encrypted <code>ASKE</code> keys, <code>keywrap</code> and multi-recipient mode.</li>
+        <li><b>Encrypted keys protect keys at rest only:</b> an unlocked key and passphrase exist in process memory while a command runs, and weak passphrases stay weak. Legacy <code>ASK1</code> keys cannot be wrapped.</li>
+        <li><b>Multi-recipient limits:</b> max 16 recipients, +1,168 bytes of header per recipient, reveals recipient count, stores no recipient public keys, tries slots sequentially on open (linear work, max 16 tries), and all recipients share one content key (each slot has its own ephemeral X25519 + ML-KEM-768 exchange).</li>
+        <li><b>Downgrade protection (M13)</b> is an explicit policy opt-in, not a new wire version. <code>inspect</code> reports unauthenticated metadata only.</li>
+        <li><b>Bloom-X M10 subset deviations:</b> no <code>float</code> type and no runtime type tags; deliberately differs from the VM (byte-oriented strings vs UTF-8 codepoint ops; int-only lists; bool-only <code>and/or</code>; same-type <code>==</code>; hoisted functions; fallthrough zero values; <code>write()</code> with no args; exit 70 vs exit 1 for runtime errors). No maps, closures, imports/stdlib, FFI, GC or nested functions.</li>
+        <li><b>M10 runtime limits:</b> Linux x86-64 only; monotonic 1 GiB bump heap with no GC; 32-bit data addresses; no extra W^X/RELRO/stack-protector hardening beyond RX/RW segment permissions; no stack unwinding on trap; 8 MiB input cap; max 6 parameters; loop nesting max 64. Built and tested only with gcc 16.2.1 on this machine.</li>
+        <li><b>Test scope:</b> all results are from commands actually run on 2026-12-27; no coverage claim beyond the checked-in suites. <code>make test</code> intentionally skips the GUI; GUI was verified by its script separately.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ================= REPO ================= -->
+  <section id="repo">
+    <div class="sec-head"><h2>Repository state &amp; suggested next steps</h2><span>End of shift</span></div>
+    <div class="two-col">
+      <div class="panel">
+        <h3>Local commits — nothing pushed</h3>
+        <dl class="kv">
+          <dt>atlas-sigil</dt><dd>M0–M16 committed (M11 <code>e517334</code>, M12 <code>28860e1</code>, M12.1 <code>ba69675</code>, M13 <code>14677d3</code>, M14 <code>c1d2005</code>, M15 <code>a40a027</code>, M16 <code>12cc82f</code>); post-M16 follow-ups through M16.13 committed locally, report snapshot HEAD <code>3ecb65f</code>. Final library count <b>330</b> checks; working tree clean.</dd>
+          <dt>Bloom-X</dt><dd>M9 <code>fc43257</code>, M10 <code>fc8a842</code>; working tree clean; not pushed.</dd>
+          <dt>Markers</dt><dd>No <code>NIGHT_DONE</code> marker exists; continuation automation <code>aut_2b4d39261001V3TTOAXx7sdYF3</code> ran until 09:23 +06.</dd>
+          <dt>Source docs</dt><dd><code>docs/NIGHT_REPORT.md</code>, <code>docs/NIGHT_CHECKPOINT.md</code>, <code>docs/HARDENING.md</code>, <code>docs/CRYPTO.md</code>, <code>docs/SPEC.md</code>, <code>README.md</code></dd>
+        </dl>
+      </div>
+      <div class="panel">
+        <h3>Suggested next steps for you</h3>
+        <ul class="checklist">
+          <li><span class="n">1</span><span>Read <code>README.md</code>, <code>docs/CRYPTO.md</code>, <code>docs/HARDENING.md</code>, <code>docs/NIGHT_CHECKPOINT.md</code> and (for Bloom-X) <code>Bloom-X/bloomx/tools/bxaot/README.md</code>.</span></li>
+          <li><span class="n">2</span><span>Run <code>make test</code> and <code>make sanitize</code> in atlas-sigil, and <code>make test</code> in <code>Bloom-X/bloomx/tools/bxaot</code> to re-verify on your own time.</span></li>
+          <li><span class="n">3</span><span>If you want the work published, review the local commits and push both repos yourself.</span></li>
+          <li><span class="n">4</span><span>Treat the crypto and the compiler as educational/experimental until an independent review says otherwise. Multi-recipient mode is the newest and least-reviewed part of the envelope.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Visual report generated from <code>docs/NIGHT_REPORT.md</code> · 2026-12-27 · atlas-sigil 0.9.0</span>
+    <span>Committed locally only · nothing pushed · not audited</span>
+  </div>
+</footer>
+
+</body>
+</html>
