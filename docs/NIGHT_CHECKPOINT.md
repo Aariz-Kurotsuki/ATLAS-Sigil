@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 08:52
+Updated: 2026-12-27 08:58
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -669,6 +669,13 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   CLI/sigil, v2 CLI, GUI argument tests); `make sanitize` ALL PASS, 0 diagnostics; release
   rebuilt warning-free (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`); static analyzers not
   rerun (no `src/` changes). Committed locally, nothing pushed.
+
+## Final pre-return state check (2026-12-27 08:58 +06)
+- Working tree clean (HEAD `c63b325`); `atlas-sigil 0.9.0` and `atlas-sigil-gui 0.9.0` release
+  binaries present and rebuilt warning-free at 08:51 +06; library tests 330/0; fuzz soak
+  3652/0; last `make sanitize` 08:50-08:51 +06 ALL PASS, 0 diagnostics; no `src/` changes since
+  static analyzers were clean at 07:45 +06. Bloom-X untouched at `fc8a842`, clean. Nothing
+  pushed; no NIGHT_DONE marker written.
 
 ## Next exact step
 M0–M16 plus all follow-ups through M16.13 are complete (v0.9.0, library tests 330, fuzz soak
