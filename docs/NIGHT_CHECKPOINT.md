@@ -1,9 +1,10 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:46
+Updated: 2026-12-27 07:49
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
-("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
+("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
+later follow-ups (no NIGHT_DONE marker exists).
 Goal (user directive 03:15, extended): evolve ATLAS-Sigil into a quantum-hard-design, from-scratch
 suite (hybrid ML-KEM-768 + X25519, Argon2id, XChaCha20-Poly1305, and now post-quantum ML-DSA-65
 signatures alongside Ed25519); Bloom-X pure-language crypto lib; Bloom-X AOT compiler extension.
@@ -28,7 +29,7 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
 - [x] M10 Bloom-X AOT compiler extension (stretch) — committed in Bloom-X fc8a842.
 - [x] M11 ML-DSA-65 (FIPS 204) primitive — src/mldsa.{c,h}, tests/test_mldsa.c (67/67 incl. 17 official
       ACVP sample vectors), tests/vectors_mldsa65_acvp.txt; wired into Makefile (test + sanitize + clean).
-      Committed in atlas-sigil this turn (see git log). Suite wiring still pending (M12).
+      Committed in atlas-sigil this turn (see git log). Wired into the v2 suite in M12.
 - [x] M12 hybrid Ed25519 + ML-DSA-65 signatures in v2 envelope/detached sigs + identities + CLI (v0.5.0).
 - [x] M12.1 hedged ML-DSA signing in CLI (v0.5.1); M13 downgrade protection (v0.6.0);
       M14 encrypted ASKE private keys (v0.7.0); M15 keywrap command (v0.8.0);
@@ -532,14 +533,23 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   `clang --analyze` on `src/main.c` exit 0 with 0 output; release rebuilt warning-free,
   atlas-sigil / atlas-sigil-gui 0.9.0; committed locally, nothing pushed.
 
+## M16.6 follow-up (long fuzz soak + checkpoint stale-claim review, 2026-12-27 07:49 +06)
+- Longer fuzz soak: `make tests/test_sigil2_fuzz` then `./tests/test_sigil2_fuzz 300` ->
+  **2252 passed, 0 failed** (recipient iterations 300, fixed seed 8, fixed multi 12), real
+  28.6 s, exit 0. No code changes needed.
+- Review of checkpoint top summary found two stale statements: the header said
+  `docs/NIGHT_REPORT.md` was historical "(M1–M10 only)" (it is kept current through M16 and all
+  follow-ups), and the M11 checklist line said suite wiring was still pending in M12 (it was
+  wired in M12). Both corrected.
+- Verification (2026-12-27 07:49 +06): fuzz soak as above; docs-only edits this step, so no rebuild needed;
+  working tree committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus docs, fuzz-extension, CLI-boundary, encrypted-key/multi, overwrite-guard and
-inspect follow-ups are complete (v0.9.0) and committed locally. Automation expires 09:23 +06;
-keep NIGHT_DONE absent and never push. Candidate next additive improvements (pick by
-value/risk):
-(1) longer fuzz soak (`./tests/test_sigil2_fuzz 300` or more) as a final soak before the user
-returns, and record the result; (2) re-read `docs/NIGHT_CHECKPOINT.md` State checklist / earlier
-sections for stale claims (e.g. test counts at milestones are historical; make sure top summary
-matches current HEAD/test totals); (3) check `inspect` interaction with `--json`-style automation
-only if clearly valuable (probably not needed); (4) final clean-tree/version check and truthful
-timestamps before the user returns.
+M0–M16 plus all follow-ups through M16.6 are complete (v0.9.0) and committed locally. Automation
+expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next additive improvements
+(pick by value/risk, keep each change verified and committed locally):
+(1) scan `docs/NIGHT_REPORT.md` and `docs/ROADMAP.md` for stale wording/early history; (2) review
+`inspect` output naming/docs one more time and whether `--in` with extra args is handled; (3)
+re-run `make test` and a final clean-tree/release-version check before the user returns; (4) if
+time remains, add a small test for `seal`/`open` stdout/stdin signed multi roundtrip (existing
+coverage is seed stdin/stdout and verify stdin).

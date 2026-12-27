@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:14 +0600 with M11–M16 and the multi-recipient fuzz extension)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 07:49 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, and a 300-iteration fuzz soak)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -188,6 +188,13 @@ counts, and non-v2 input. README, SPEC §6.1/§6.2, CRYPTO §7/§8, HARDENING §
 were updated. Verification: `make test` and `make sanitize` pass (0 diagnostics),
 `gcc -fanalyzer`/`clang --analyze` clean on `src/main.c`, release rebuilt warning-free at
 0.9.0, local commit only.
+
+### Post-M16 follow-up 6: long fuzz soak and record cleanup
+
+`./tests/test_sigil2_fuzz 300` passed 2252 checks with 0 failures in ~28.6 s (300 recipient
+iterations plus the fixed seed and multi-recipient loops). Two stale statements at the top of
+`docs/NIGHT_CHECKPOINT.md` were corrected (the report is current through M16 and follow-ups;
+M11 suite wiring happened in M12).
 
 ## Repository state at end of shift
 

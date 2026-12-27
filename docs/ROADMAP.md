@@ -157,3 +157,8 @@ removed from the worktree, and M11/M12 below were added.)
   repeated `--pub` (max 16, one keeps recipient mode, 2+ use multi). Library
   `sg2_options.recipients/recipient_count`, 43 new library checks (284 total), new
   CLI tests, docs updated.
+- Post-M16 follow-ups (v0.9.0, additive): multi-recipient fuzz loop (fuzz harness now 432
+  checks; soak 2252 checks at 300 recipient iterations), 16-recipient and malformed-header CLI
+  tests, encrypted-key + multi interaction tests, output-overwrite guards for all key/seed/
+  passphrase inputs (path aliases included), and `inspect` for unauthenticated v2 header
+  metadata. Docs/spec updated; all committed locally.

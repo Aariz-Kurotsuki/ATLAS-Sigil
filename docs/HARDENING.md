@@ -163,7 +163,8 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   `make test` and `make sanitize` re-run green with 0 sanitizer diagnostics, release binaries
   rebuilt warning-free (2026-12-27 07:11–07:14 +06). A longer run (`./tests/test_sigil2_fuzz 200`,
   200 recipient iterations plus the fixed seed/multi loops) produced 1552 checks, 0 failed, about
-  20 s in a normal build.
+  20 s in a normal build. A final soak with 300 recipient iterations produced 2252 checks, 0
+  failed, about 28.6 s in a normal build (2026-12-27 07:48 +06).
 - **Output-overwrite guards (post-M16.4 review):** `paths_collide` compares literal names and
   device/inode so outputs cannot replace the key, seed/passphrase, or recipient public-key files
   read by `keygen`, `keywrap`, `seal`, `open`, `sign`, or legacy `encrypt`/`decrypt`; `sign`
