@@ -297,4 +297,11 @@ security; do not protect real secrets with this release.
 
 ## License
 
-GNU General Public License v3.0 only (GPL-3.0-only) — see [LICENSE](LICENSE).
+Copyright (c) 2026 Aariz-Kurotsuki.
+
+ATLAS-Sigil is licensed under the **Bloom-X Community License (BXL-1.0)** — a custom
+source-available license, not an OSI-approved open-source license. Free for personal,
+educational, research and internal business use; free to use in building commercial
+software, applications, games and services; selling or commercially redistributing
+ATLAS-Sigil itself on a standalone basis requires prior written permission. See
+[LICENSE](LICENSE) for the full terms.
