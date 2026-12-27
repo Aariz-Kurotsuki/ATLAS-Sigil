@@ -10,6 +10,7 @@ tests/test_chacha
 tests/test_blake2b
 tests/test_argon2
 tests/test_mlkem
+tests/test_mldsa
 tests/test_curve
 tests/test_sigil2
 tests/test_sigil2_fuzz

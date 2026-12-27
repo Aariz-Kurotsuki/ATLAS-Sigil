@@ -36,6 +36,7 @@ not been independently reviewed.
 | Argon2d / Argon2i / Argon2id v1.3 | RFC 9106 | `src/argon2.c` | `tests/test_argon2.c` (22) |
 | X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (97) |
 | ML-KEM-768 | FIPS 203 | `src/mlkem.c` | `tests/test_mlkem.c` (17, incl. 7 ACVP) |
+| ML-DSA-65 | FIPS 204 | `src/mldsa.c` | `tests/test_mldsa.c` (67, incl. 17 ACVP) |
 | v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (150) + `tests/test_v2_cli.sh` |
 
 Only C99, libc and POSIX are linked into the engine. No OpenSSL or other
@@ -54,6 +55,7 @@ independent cross-checks during development.
 | X25519 | RFC 7748 §5.2 vectors 1–2, iterative 1 and 1,000-step vectors, §6.1 Alice/Bob shared secret; low-order/all-zero rejection and malformed input tests. |
 | Ed25519 | RFC 8032 §7.1 TEST 1, 2, 3, SHA(abc) and TEST 1024; tamper and malformed-signature tests. |
 | ML-KEM-768 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`, retrieved 2026-12-27. `tests/vectors_mlkem768_acvp.txt` records the URLs and holds 2 keyGen, 3 encapsulation and 2 decapsulation cases (7 total). |
+| ML-DSA-65 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-DSA-keyGen-FIPS204`, `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204`, retrieved 2026-12-27. `tests/vectors_mldsa65_acvp.txt` records the URLs and holds 2 keyGen, 6 sigGen (external, internal and externalMu; deterministic and hedged) and 9 sigVer (valid plus negative) cases (17 total). Extra tests cover determinism, context lengths 0/5/255/256, external/internal equivalence, tampering, malformed hints and bad arguments. |
 | v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. |
 
 `tests/test_sigil2.c` also pins one **self-generated regression digest**:
@@ -267,6 +269,28 @@ digest. Exit 0 means valid; any failure is non-zero. This is hash-then-sign
 with a domain separator so envelope and detached signatures cannot be
 confused.
 
+### 5.8 ML-DSA-65 primitive (FIPS 204)
+
+`src/mldsa.h`/`src/mldsa.c` implement ML-DSA-65 from scratch in C99 with
+no malloc, using `keccak.c` for SHAKE128/256. Sizes: public key 1952 bytes,
+secret key 4032 bytes, signature 3309 bytes; pure (external) interface plus
+internal and external-mu variants.
+
+- `sg_mldsa65_keygen(pk, sk, xi[32])` — deterministic key generation from a
+  32-byte seed.
+- `sg_mldsa65_sign(sig, sk, msg, msglen, ctx, ctxlen, rnd[32])` — external
+  interface; caller supplies a 32-byte random value (all-zero means the
+  deterministic variant), `ctx` is at most 255 bytes.
+- `sg_mldsa65_sign_internal` / `sg_mldsa65_sign_mu` — sign an already built
+  `M'` or a precomputed 64-byte `mu`.
+- `sg_mldsa65_verify`, `sg_mldsa65_verify_internal`,
+  `sg_mldsa65_verify_mu` — return 1 valid, 0 invalid (including malformed
+  hints or out-of-range `z`), -1 for bad arguments.
+
+**Integration status:** ML-DSA-65 is currently available as a tested primitive
+only. The v2 envelope trailer and detached signatures still use Ed25519 (the
+sole remaining non-post-quantum signature path).
+
 ## 6. Failure behaviour and resource use
 
 - The library API (`sg2_seal_fd`, `sg2_open_fd`) is fd-based. Callers supply
@@ -347,6 +371,10 @@ atlas-sigil --help
   64 MiB default raises attacker cost but does not create entropy.
 - **Untrusted envelopes can request up to 256 MiB** of Argon2id memory; this is
   bounded but still a local resource cost.
+- **ML-DSA-65 is not yet wired into the envelope or detached signatures.** It
+  passes the official ACVP sample vectors and negative tests as a primitive,
+  but no suite format uses it yet; hybrid Ed25519 + ML-DSA-65 signing is the
+  next additive step.
 - **No independent v2 vectors exist.** The format is our own, tested against
   itself and by negative tests. Review the code before trusting it.
 - **GUI** still exposes only the legacy v0.1 flow; it builds and its tests

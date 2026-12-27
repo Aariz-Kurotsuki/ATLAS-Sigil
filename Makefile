@@ -26,9 +26,9 @@ MESSAGE_HDR := src/message.h
 
 # From-scratch cryptographic primitives + v2 envelope (no external crypto libs).
 CRYPTO_SRC := src/sha2.c src/keccak.c src/chacha.c src/blake2b.c src/argon2.c \
-              src/curve25519.c src/mlkem.c src/sigil2.c
+              src/curve25519.c src/mlkem.c src/mldsa.c src/sigil2.c
 CRYPTO_HDR := src/sha2.h src/keccak.h src/chacha.h src/blake2b.h src/argon2.h \
-              src/curve25519.h src/mlkem.h src/sigil2.h
+              src/curve25519.h src/mlkem.h src/mldsa.h src/sigil2.h
 
 ifeq ($(HAVE_GTK3),1)
 all: atlas-sigil atlas-sigil-gui
@@ -80,6 +80,9 @@ tests/test_argon2: tests/test_argon2.c src/argon2.c src/argon2.h src/blake2b.c s
 tests/test_mlkem: tests/test_mlkem.c src/mlkem.c src/mlkem.h src/keccak.c src/keccak.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_mlkem.c src/mlkem.c src/keccak.c $(LDFLAGS)
 
+tests/test_mldsa: tests/test_mldsa.c src/mldsa.c src/mldsa.h src/keccak.c src/keccak.h
+	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_mldsa.c src/mldsa.c src/keccak.c $(LDFLAGS)
+
 tests/test_curve: tests/test_curve.c src/curve25519.c src/curve25519.h src/sha2.c src/sha2.h
 	$(CC) $(BASEFLAGS) $(WARN) $(CFLAGS) -o $@ tests/test_curve.c src/curve25519.c src/sha2.c $(LDFLAGS)
 
@@ -91,7 +94,7 @@ tests/test_sigil2_fuzz: tests/test_sigil2_fuzz.c $(CRYPTO_SRC) $(CRYPTO_HDR)
 
 test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_message \
       tests/test_sha2 tests/test_keccak tests/test_chacha tests/test_blake2b tests/test_argon2 \
-      tests/test_mlkem tests/test_curve tests/test_sigil2 tests/test_sigil2_fuzz
+      tests/test_mlkem tests/test_mldsa tests/test_curve tests/test_sigil2 tests/test_sigil2_fuzz
 	./tests/test_core
 	./tests/test_codec
 	./tests/test_engine
@@ -102,6 +105,7 @@ test: atlas-sigil tests/test_core tests/test_codec tests/test_engine tests/test_
 	./tests/test_blake2b
 	./tests/test_argon2
 	./tests/test_mlkem
+	./tests/test_mldsa
 	./tests/test_curve
 	./tests/test_sigil2
 	./tests/test_sigil2_fuzz
@@ -124,7 +128,7 @@ clean:
 	rm -f atlas-sigil atlas-sigil-gui tests/test_core tests/test_codec \
 	      tests/test_engine tests/test_message tests/test_sha2 \
 	      tests/test_keccak tests/test_chacha tests/test_blake2b \
-	      tests/test_argon2 tests/test_curve tests/test_mlkem \
+	      tests/test_argon2 tests/test_curve tests/test_mlkem tests/test_mldsa \
 	      tests/test_sigil2 tests/test_sigil2_fuzz *.o
 
 install: atlas-sigil $(INSTALL_GUI_DEPS)

@@ -1,11 +1,14 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 05:10 +06
-Current phase: M1–M10 complete and verified. Final report: docs/NIGHT_REPORT.md; done marker: NIGHT_DONE.
-Goal (user directive 03:15): evolve ATLAS-Sigil into a quantum-hard-design, from-scratch suite
-(hybrid ML-KEM-768 + X25519, Argon2id, XChaCha20-Poly1305, Ed25519) per docs/ROADMAP.md M1..M10;
-Bloom-X pure-language crypto lib; then Bloom-X AOT compiler extension.
-Done marker: NIGHT_DONE (repo root)
+Updated: 2026-12-27 06:20 +06
+Current phase: M1–M10 complete; M11 (ML-DSA-65 primitive) implemented, tested and being committed.
+The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
+("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
+Goal (user directive 03:15, extended): evolve ATLAS-Sigil into a quantum-hard-design, from-scratch
+suite (hybrid ML-KEM-768 + X25519, Argon2id, XChaCha20-Poly1305, and now post-quantum ML-DSA-65
+signatures alongside Ed25519); Bloom-X pure-language crypto lib; Bloom-X AOT compiler extension.
+No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V3TTOAXx7sdYF3
+(every 10 min, expires 2026-12-27 09:23 +06).
 
 ## State checklist
 - [x] M0 recon: v0.1 prototype builds, make test green.
@@ -23,6 +26,10 @@ Done marker: NIGHT_DONE (repo root)
       constant-time review notes in docs/HARDENING.md. COMMITTED this turn (see git log).
 - [x] M9 Bloom-X sigil.bx library — committed in Bloom-X fc43257 (stdlib/sigil.bx, examples/03-stdlib/test_sigil.bx, docs).
 - [x] M10 Bloom-X AOT compiler extension (stretch) — committed in Bloom-X fc8a842.
+- [x] M11 ML-DSA-65 (FIPS 204) primitive — src/mldsa.{c,h}, tests/test_mldsa.c (67/67 incl. 17 official
+      ACVP sample vectors), tests/vectors_mldsa65_acvp.txt; wired into Makefile (test + sanitize + clean).
+      Committed in atlas-sigil this turn (see git log). Suite wiring still pending (M12).
+- [ ] M12 hybrid Ed25519 + ML-DSA-65 signatures in v2 envelope/detached sigs + identities + CLI (pending).
 
 ## M8 delivered
 - `tests/test_sigil2_fuzz.c`: fixed-seed deterministic fuzz harness wired into `make test`.
@@ -131,6 +138,39 @@ Done marker: NIGHT_DONE (repo root)
   documented above.
 - Time at M10 completion: 2026-12-27 05:07 +0600.
 
+## M11 delivered (atlas-sigil, committed this turn)
+- `src/mldsa.h` / `src/mldsa.c` (846 lines): from-scratch ML-DSA-65 (FIPS 204), C99, no malloc,
+  using `src/keccak.h` (SHAKE128/256). Deterministic core; plain modular arithmetic.
+  Sizes: pk 1952, sk 4032, sig 3309 bytes. API: `sg_mldsa65_keygen(pk, sk, xi[32])`;
+  `sg_mldsa65_sign(sig, sk, msg, msglen, ctx, ctxlen, rnd[32])` (external, M' = 0x00 || len(ctx) || ctx || msg,
+  ctx <= 255, zero rnd = deterministic); `sg_mldsa65_sign_internal`; `sg_mldsa65_sign_mu`;
+  `sg_mldsa65_verify`, `sg_mldsa65_verify_internal`, `sg_mldsa65_verify_mu` (1 valid, 0 invalid
+  incl. malformed hints / out-of-range z, -1 bad args). Secret intermediates wiped (best effort).
+  Parameters: q=8380417, n=256, k=6, l=5, eta=4, tau=49, beta=196, gamma1=2^19, gamma2=261888,
+  omega=55, lambda=192, d=13. ZETAS table = 1753^BitRev8(m) mod q in plain form.
+- `tests/vectors_mldsa65_acvp.txt` (283,938 bytes): 17 official NIST ACVP **sample** (isSample=true)
+  cases pulled 2026-12-27 from usnistgov/ACVP-Server raw URLs (recorded in header): 2 KEYGEN
+  (tc 26, 27), 6 SIGGEN (tc 31 external_det, 121 internal_mu_det, 136 internal_det,
+  211 external_hedged, 301 internal_mu_hedged, 316 internal_hedged), 9 SIGVER
+  (tc 32 pass / 31,33 fail external; 122 pass / 121,123 fail internal_mu; 136 pass / 138,139 fail internal).
+- `tests/test_mldsa.c`: ACVP loader + 67 checks total (17 official vectors: byte-exact keygen,
+  siggen, sigver; plus keygen determinism, different seed, det/hedged sign, ctx 0/5/255/256,
+  external==internal==externalMu, tamper (message, ctilde, z, z out of range, 3 malformed hint
+  cases, pk), wrong pk, bad args, empty message).
+- `Makefile`: mldsa added to CRYPTO_SRC/CRYPTO_HDR, new `tests/test_mldsa` target, added to
+  `test` deps/run list and `clean`. Header copy warning in test loader fixed (memcpy, warning-free).
+- Docs: docs/CRYPTO.md (primitive table, ACVP provenance, new section 5.8, honest limits),
+  README.md (table, status note), docs/ROADMAP.md (M11/M12 outline).
+- Verification (2026-12-27 ~06:18 +06): `make test` ALL PASS (mldsa65 67 passed, 0 failed, 17 official
+  ACVP vectors; all earlier suites + CLI/GUI argument tests pass). `make sanitize` ALL PASS
+  (ASan+UBSan+LSan, including mldsa65 67/67; GUI skipped in sanitizer run). Ad-hoc strict compile of
+  mldsa.c with -Wpedantic -Wshadow -Wconversion clean.
+- Honest status: ML-DSA-65 is a standard from-scratch implementation verified against official
+  ACVP sample vectors; not audited, no formal verification, no side-channel proof; not yet wired
+  into the suite. Passing sample vectors is not exhaustive CAVP validation.
+- Time at M11 completion: 2026-12-27 06:20 +06.
+
 ## Next exact step
-Write docs/NIGHT_REPORT.md and NIGHT_DONE in atlas-sigil, commit locally, and delete automation
-aut_2b4316072001gIbxQsT6S0HOKc. Nothing left to build.
+M12: wire hybrid Ed25519 + ML-DSA-65 signatures into the suite additively — design new identity
+version / detached signature algorithm id / envelope trailer version-or-alg while keeping v1 files
+(ASK1/ASP1, ASS1, ASG2 alg 1) readable; update tests/docs; keep NIGHT_DONE absent; never push.

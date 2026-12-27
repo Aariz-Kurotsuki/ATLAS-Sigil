@@ -108,3 +108,20 @@ Not a world-changing claim in one night — a **quantum-hard design goal** made 
 ## Definition of done (night shift)
 M1–M7 verified + committed, M8 done, M9 done, M10 as far as time allows with docs.
 Then: write NIGHT_DONE, final summary in docs/NIGHT_REPORT.md, delete/disable the night-shift automation.
+(Historical: this happened at 05:10 +06; the user then asked for work to continue, NIGHT_DONE was
+removed from the worktree, and M11/M12 below were added.)
+
+### M11 — ML-DSA-65 (FIPS 204) primitive   (src/mldsa.c,h; tests/test_mldsa.c)
+- From-scratch ML-DSA-65 keygen/sign/verify in C99 using keccak.c SHAKE128/256; deterministic core
+  (caller-supplied seeds/randomness); external, internal and external-mu interfaces; no malloc.
+- Official NIST ACVP sample vectors (keyGen, sigGen external/internal/externalMu deterministic+hedged,
+  sigVer positive+negative) stored in tests/vectors_mldsa65_acvp.txt with provenance URLs.
+- DONE and committed; see docs/NIGHT_CHECKPOINT.md M11 section.
+
+### M12 — Post-quantum signatures in the suite (additive)
+- Wire ML-DSA-65 into identity files (new version carrying an ML-DSA-65 key pair), detached signatures
+  (hybrid Ed25519 + ML-DSA-65, new algorithm id) and the v2 envelope trailer (hybrid), while continuing
+  to read existing v1 identities, ASS1 Ed25519 signatures and ASG2 alg 1 Ed25519 envelopes unchanged.
+- CLI: keygen generates the full hybrid identity; sign/verify and seal/open --sign-key/--pub use hybrid
+  by default for new outputs; opening/verifying old Ed25519-only artifacts still works. Bench ML-DSA-65.
+- New tests for hybrid round-trips, mixed-key rejection, legacy compatibility and CLI; update docs.

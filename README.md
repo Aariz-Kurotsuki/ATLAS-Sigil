@@ -42,6 +42,7 @@ Implemented from scratch in `src/`, with tests in `tests/`:
 | Argon2d/i/id | `argon2.c` | 22 |
 | X25519, Ed25519 | `curve25519.c` | 97 |
 | ML-KEM-768 (FIPS 203) | `mlkem.c` | 17 incl. 7 official ACVP vectors |
+| ML-DSA-65 (FIPS 204), primitive | `mldsa.c` | 67 incl. 17 official ACVP vectors |
 | v2 "Constellation" envelope | `sigil2.c` | 150 library + CLI script |
 
 The **v2 envelope (format `0x02`)** provides:
@@ -58,6 +59,12 @@ The **v2 envelope (format `0x02`)** provides:
   only when opened with the expected signer public key.
 - **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
   ML-KEM-768), `sign`, `verify`, `hash`, `bench`.
+
+ML-DSA-65 (FIPS 204) is also implemented from scratch in `mldsa.c` and
+verified against 17 official NIST ACVP sample vectors. It is currently a
+primitive only: the v2 envelope trailer and detached signatures still use
+Ed25519, and wiring hybrid Ed25519 + ML-DSA-65 signatures into the suite is
+the next additive step.
 
 For the full byte-level construction, test-vector provenance and honest limits,
 read [docs/CRYPTO.md](docs/CRYPTO.md).
