@@ -161,6 +161,8 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   1 MiB boundary, all-recipient round-trips, non-recipient rejection, header wrap-field bit flip,
   payload flip, truncation, trailing byte). Measured 432 checks passed in ~6.0 s (was 312);
   `make test` and `make sanitize` re-run green with 0 sanitizer diagnostics, release binaries
-  rebuilt warning-free (2026-12-27 07:11–07:14 +06).
+  rebuilt warning-free (2026-12-27 07:11–07:14 +06). A longer run (`./tests/test_sigil2_fuzz 200`,
+  200 recipient iterations plus the fixed seed/multi loops) produced 1552 checks, 0 failed, about
+  20 s in a normal build.
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

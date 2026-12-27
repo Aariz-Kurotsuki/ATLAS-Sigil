@@ -343,6 +343,48 @@ if "$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" --pub "$TMP/alice.p
 fi
 [ ! -e "$TMP/too-many.ct" ] || fail "too many recipients left output"
 
+# Maximum recipient count (16) is accepted and a late slot still opens.
+"$BIN" seal --pub "$TMP/alice.pub" --pub "$TMP/bob.pub" \
+    --pub "$TMP/carol.pub" --pub "$TMP/alice.pub" \
+    --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+    --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+    --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+    --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+    --pub "$TMP/alice.pub" --pub "$TMP/alice.pub" \
+    --pub "$TMP/alice.pub" --pub "$TMP/bob.pub" \
+    --in "$TMP/msg" --out "$TMP/multi16.ct" || fail "seal 16 recipients"
+[ "$(od -An -tu1 -j14 -N1 "$TMP/multi16.ct" | tr -d ' ')" = 16 ] ||
+    fail "16-recipient count field"
+[ "$(fsize "$TMP/multi16.ct")" = "$((18 + 16 * 1168 + 4 + MSGLEN + 16))" ] ||
+    fail "16-recipient envelope size: $(fsize "$TMP/multi16.ct")"
+"$BIN" open --key "$TMP/bob.key" --in "$TMP/multi16.ct" --out "$TMP/multi16.pt" ||
+    fail "open 16-recipient as bob"
+cmp -s "$TMP/msg" "$TMP/multi16.pt" || fail "16-recipient roundtrip"
+if "$BIN" open --key "$TMP/signer.key" --in "$TMP/multi16.ct" \
+        --out "$TMP/multi16-non.pt" 2>/dev/null; then
+    fail "16-recipient envelope opened by non-recipient"
+fi
+[ ! -e "$TMP/multi16-non.pt" ] || fail "16-recipient non-recipient left output"
+
+# Truncated multi headers and tampered recipient counts fail closed.
+head -c 100 "$TMP/multi.ct" > "$TMP/multi-short.ct"
+if "$BIN" open --key "$TMP/alice.key" --in "$TMP/multi-short.ct" \
+        --out "$TMP/multi-short.pt" 2>/dev/null; then
+    fail "truncated multi header accepted"
+fi
+[ ! -e "$TMP/multi-short.pt" ] || fail "truncated multi header left output"
+for badcount in 0 3 17; do
+    cp "$TMP/multi.ct" "$TMP/multi-badcount.ct"
+    printf "\\$(printf '%03o' "$badcount")\000\000\000" | \
+        dd of="$TMP/multi-badcount.ct" bs=1 seek=14 conv=notrunc 2>/dev/null
+    if "$BIN" open --key "$TMP/alice.key" --in "$TMP/multi-badcount.ct" \
+            --out "$TMP/multi-badcount.pt" 2>/dev/null; then
+        fail "multi header with count $badcount accepted"
+    fi
+    [ ! -e "$TMP/multi-badcount.pt" ] ||
+        fail "multi header with count $badcount left output"
+done
+
 # ---- seed mode: empty, small, exact chunk, multi-chunk ----
 for f in empty msg; do
     "$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \

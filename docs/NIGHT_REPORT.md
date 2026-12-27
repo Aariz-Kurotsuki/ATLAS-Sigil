@@ -119,6 +119,11 @@ at exit.
   payload flip, truncation, trailing byte). Measured 432 checks passed, 0 failed, ~6.0 s in a
   normal build (was 312 checks); `make test` ALL PASS and `make sanitize` ALL PASS with 0
   sanitizer diagnostics; release binaries rebuilt warning-free; `sh tests/test_v2_cli.sh` passed.
+  A longer fuzz run (`./tests/test_sigil2_fuzz 200`) produced 1552 checks, 0 failed (~20 s).
+  CLI tests were also added for the 16-recipient maximum boundary (accepted, count byte 16, size
+  formula, a late slot opens, non-recipient rejected) and malformed multi headers (header
+  truncated to 100 bytes; count bytes set to 0, 3 and 17) — all rejected with no output file and
+  clear messages (`invalid multi-recipient count in header`, `truncated v2 header`).
 - All counts above are from commands actually run in this workspace on 2026-12-27; nothing was
   pushed and no external service/telemetry was used.
 

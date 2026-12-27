@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 07:14 +06
+Updated: 2026-12-27 07:15
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is now historical (M1–M10 only).
@@ -419,13 +419,29 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   verification; this checkpoint. Historical mentions of fuzz 312 in earlier sections remain
   accurate for those milestones.
 - Time at M16.1 completion: 2026-12-27 07:14 +06.
+- Longer fuzz run: `./tests/test_sigil2_fuzz 200` -> 1552 passed, 0 failed (recipient iterations
+  200; fixed 8 seed + 12 multi), ~19.7 s real.
+
+## M16.2 follow-up (CLI boundary/error tests, 2026-12-27 07:15 +06)
+- `tests/test_v2_cli.sh`:
+  - 16-recipient maximum accepted: `seal` with 16 `--pub` (alice, bob, carol, ..., bob last);
+    count byte 16, size = 18 + 16*1168 + 4 + MSGLEN + 16, opening with bob's key (late slot)
+    roundtrips, opening with a non-recipient (`signer.key`) fails with no output.
+  - Truncated multi header (first 100 bytes of the 2-recipient envelope) fails closed with no
+    output.
+  - Tampered recipient count (LE32 at offset 14 set to 0, 3, 17): all fail closed with no output;
+    manual check showed messages "invalid multi-recipient count in header" (0, 17) and "truncated
+    v2 header" (3, where the header claims 3 slots but only 2 exist).
+  - No application code changes needed; `sh -n` and `sh tests/test_v2_cli.sh ./atlas-sigil` pass
+    (all passed).
+- Docs updated: NIGHT_REPORT follow-up paragraph, HARDENING §6 long-run line, this checkpoint.
 
 ## Next exact step
-M0–M16 plus docs and fuzz follow-ups are complete (v0.9.0) and committed locally. Automation
-expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next additive improvements
-(pick by value/risk):
-(1) a longer deterministic fuzz run (e.g. `./tests/test_sigil2_fuzz 200`) and/or a CLI-level
-multi-recipient error-message test for a truncated/overlong multi header (library messages exist;
-CLI staging already covers most);
-(2) consider an envelope inspection/dry-run option only if it adds real value without bloat;
-(3) re-read docs/CRYPTO.md §8 and add any missing honest limit for M15/M16 CLI edge cases.
+M0–M16 plus docs, fuzz-extension and CLI-boundary follow-ups are complete (v0.9.0) and committed
+locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next
+additive improvements (pick by value/risk):
+(1) review whether any test gaps remain for the encrypted-key/multi interaction (e.g. signed
+multi with encrypted signer and encrypted recipient keys together, keywrap of a key used in a
+multi envelope); (2) consider a user-facing doc example for multi-recipient + encrypted keys;
+(3) re-read docs/CRYPTO.md §8 for missing honest limits for M15/M16 CLI edge cases;
+(4) only if clearly valuable and small: an envelope inspection/dry-run option.
