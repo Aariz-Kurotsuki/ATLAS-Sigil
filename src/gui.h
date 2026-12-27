@@ -15,6 +15,8 @@
 
 #define SGUI_PAGE_COUNT 7
 #define SGUI_PREVIEW_CAP (256u * 1024u)
+#define SGUI_GLYPH_COUNT 24
+#define SGUI_BG_COLS 16
 
 typedef struct {
     char *tmp_path;
@@ -25,6 +27,7 @@ typedef struct {
 typedef struct {
     GtkWidget *window;
     GtkWidget *backdrop;
+    GtkWidget *shell;
     GtkWidget *logo;
     GtkWidget *stack;
     GtkWidget *nav[SGUI_PAGE_COUNT];
@@ -34,6 +37,26 @@ typedef struct {
     gdouble pulse;
     gint64 last_tick_us;
     gboolean animate;
+
+    /* Cached backdrop surfaces (static base + composed frame), glow sprite and
+     * pre-rendered glyph masks for the falling glyph rain. */
+    cairo_surface_t *bg_base;
+    cairo_surface_t *bg_frame;
+    cairo_surface_t *glow_sprite;
+    cairo_surface_t *glyph_img[SGUI_GLYPH_COUNT];
+    cairo_surface_t *glyph_col[SGUI_BG_COLS];
+    int glyph_col_px[SGUI_BG_COLS];
+    int glyph_col_epoch[SGUI_BG_COLS];
+    int glyph_col_w, glyph_col_h, glyph_col_screen_w;
+    int bg_base_w, bg_base_h;
+    int bg_frame_w, bg_frame_h;
+    int glyph_w, glyph_h, glyph_baseline;
+    double bg_phase, bg_pulse;
+    gboolean bg_force_full;
+    cairo_region_t *occ_region;
+    int occ_w, occ_h;
+    guint occ_ttl;
+    gboolean occ_dirty;
 
     /* Legacy v0.1 Encrypt/Decrypt flow. */
     GtkWidget *seed_entry;
