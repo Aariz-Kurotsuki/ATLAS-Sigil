@@ -265,6 +265,173 @@ static int valid_argon_params(uint64_t m_kib, uint32_t t, uint32_t p) {
     return 1;
 }
 
+/* --- encrypted private key files ("ASKE") -------------------------------- */
+
+#define KEY_OFF_VERSION 4u
+#define KEY_OFF_M 5u
+#define KEY_OFF_T 9u
+#define KEY_OFF_P 13u
+#define KEY_OFF_SALT 17u
+#define KEY_OFF_NONCE 33u
+#define KEY_OFF_CT SG2_KEYFILE_HDR_SIZE
+
+int sg2_keyfile_is_encrypted(const uint8_t *in, size_t len) {
+    if (!in || len != SG2_KEYFILE_SIZE) return 0;
+    return in[0] == (uint8_t)SG2_KEYFILE_MAGIC0 &&
+           in[1] == (uint8_t)SG2_KEYFILE_MAGIC1 &&
+           in[2] == (uint8_t)SG2_KEYFILE_MAGIC2 &&
+           in[3] == (uint8_t)SG2_KEYFILE_MAGIC3;
+}
+
+int sg2_keyfile_wrap(uint8_t out[SG2_KEYFILE_SIZE], const sg2_secret_id *sec,
+                     const uint8_t *passphrase, size_t passphrase_len,
+                     uint32_t argon_m_kib, uint32_t argon_t, uint32_t argon_p,
+                     const uint8_t random[SG2_KEYFILE_RANDOM_SIZE],
+                     char *err_out, size_t err_n) {
+    uint8_t pt[SG2_ID_SECRET_SIZE], key[32];
+    uint8_t *work = NULL;
+    size_t work_bytes = 0, ptlen;
+    int rc = -1;
+
+    if (err_out && err_n) err_out[0] = '\0';
+    if (!out || !sec || !passphrase || !random) {
+        set_err(err_out, err_n, "invalid argument");
+        goto done;
+    }
+    if (sec->has_mldsa != 1) {
+        set_err(err_out, err_n, "only v2 identities can be encrypted");
+        goto done;
+    }
+    if (passphrase_len < SG2_PASSPHRASE_MIN ||
+        passphrase_len > SG2_PASSPHRASE_MAX) {
+        set_err(err_out, err_n, "passphrase must be 16-256 bytes");
+        goto done;
+    }
+    if (!valid_argon_params(argon_m_kib, argon_t, argon_p)) {
+        set_err(err_out, err_n, "invalid Argon2id parameters");
+        goto done;
+    }
+    ptlen = sg2_secret_id_encode(pt, sec);
+    if (ptlen != SG2_ID_SECRET_SIZE) {
+        set_err(err_out, err_n, "identity encode failed");
+        goto done;
+    }
+    out[0] = (uint8_t)SG2_KEYFILE_MAGIC0;
+    out[1] = (uint8_t)SG2_KEYFILE_MAGIC1;
+    out[2] = (uint8_t)SG2_KEYFILE_MAGIC2;
+    out[3] = (uint8_t)SG2_KEYFILE_MAGIC3;
+    out[KEY_OFF_VERSION] = (uint8_t)SG2_KEYFILE_VERSION;
+    put_u32le(out + KEY_OFF_M, argon_m_kib);
+    put_u32le(out + KEY_OFF_T, argon_t);
+    put_u32le(out + KEY_OFF_P, argon_p);
+    memcpy(out + KEY_OFF_SALT, random, SG2_SALT_SIZE);
+    memcpy(out + KEY_OFF_NONCE, random + SG2_SALT_SIZE, 24u);
+    work_bytes = (size_t)argon_m_kib * 1024u;
+    work = malloc(work_bytes);
+    if (!work) {
+        set_err(err_out, err_n, "out of memory for Argon2id");
+        goto done;
+    }
+    if (sg_argon2id(key, sizeof key, passphrase, passphrase_len,
+                    out + KEY_OFF_SALT, SG2_SALT_SIZE,
+                    argon_t, argon_m_kib, argon_p, work, work_bytes) != 0) {
+        set_err(err_out, err_n, "Argon2id failed");
+        goto done;
+    }
+    wipe(work, work_bytes);
+    free(work);
+    work = NULL;
+    if (sg_xchacha20_poly1305_seal(key, out + KEY_OFF_NONCE,
+                                   out, KEY_OFF_CT,
+                                   pt, ptlen,
+                                   out + KEY_OFF_CT,
+                                   out + KEY_OFF_CT + ptlen) != 0) {
+        set_err(err_out, err_n, "key encryption failed");
+        goto done;
+    }
+    rc = 0;
+done:
+    if (work) { wipe(work, work_bytes); free(work); }
+    wipe(key, sizeof key);
+    wipe(pt, sizeof pt);
+    if (rc != 0 && out) memset(out, 0, SG2_KEYFILE_SIZE);
+    return rc;
+}
+
+int sg2_keyfile_unwrap(sg2_secret_id *sec, const uint8_t *in, size_t len,
+                       const uint8_t *passphrase, size_t passphrase_len,
+                       char *err_out, size_t err_n) {
+    uint8_t pt[SG2_ID_SECRET_SIZE], key[32];
+    uint8_t *work = NULL;
+    size_t work_bytes = 0;
+    uint32_t m_kib, t_cost, p_cost;
+    sg2_secret_id tmp;
+    int rc = -1;
+
+    if (err_out && err_n) err_out[0] = '\0';
+    if (sec) memset(sec, 0, sizeof *sec);
+    memset(&tmp, 0, sizeof tmp);
+    if (!sec || !in || !passphrase) {
+        set_err(err_out, err_n, "invalid argument");
+        return -1;
+    }
+    if (!sg2_keyfile_is_encrypted(in, len)) {
+        set_err(err_out, err_n, "not a valid encrypted key file");
+        return -1;
+    }
+    if (in[KEY_OFF_VERSION] != (uint8_t)SG2_KEYFILE_VERSION) {
+        set_err(err_out, err_n, "unsupported encrypted key file version");
+        return -1;
+    }
+    m_kib = get_u32le(in + KEY_OFF_M);
+    t_cost = get_u32le(in + KEY_OFF_T);
+    p_cost = get_u32le(in + KEY_OFF_P);
+    if (!valid_argon_params(m_kib, t_cost, p_cost)) {
+        set_err(err_out, err_n, "invalid Argon2id parameters in key file");
+        return -1;
+    }
+    if (passphrase_len < SG2_PASSPHRASE_MIN ||
+        passphrase_len > SG2_PASSPHRASE_MAX) {
+        set_err(err_out, err_n, "passphrase must be 16-256 bytes");
+        return -1;
+    }
+    work_bytes = (size_t)m_kib * 1024u;
+    work = malloc(work_bytes);
+    if (!work) {
+        set_err(err_out, err_n, "out of memory for Argon2id");
+        return -1;
+    }
+    if (sg_argon2id(key, sizeof key, passphrase, passphrase_len,
+                    in + KEY_OFF_SALT, SG2_SALT_SIZE,
+                    t_cost, m_kib, p_cost, work, work_bytes) != 0) {
+        set_err(err_out, err_n, "Argon2id failed");
+        goto done;
+    }
+    wipe(work, work_bytes);
+    free(work);
+    work = NULL;
+    if (sg_xchacha20_poly1305_open(key, in + KEY_OFF_NONCE,
+                                   in, KEY_OFF_CT,
+                                   in + KEY_OFF_CT, SG2_ID_SECRET_SIZE,
+                                   in + KEY_OFF_CT + SG2_ID_SECRET_SIZE,
+                                   pt) != 0) {
+        set_err(err_out, err_n, "wrong passphrase or corrupted key file");
+        goto done;
+    }
+    if (sg2_secret_id_decode(&tmp, pt, sizeof pt) != 0 || tmp.has_mldsa != 1) {
+        set_err(err_out, err_n, "decrypted key file is not a v2 identity");
+        goto done;
+    }
+    *sec = tmp;
+    rc = 0;
+done:
+    if (work) { wipe(work, work_bytes); free(work); }
+    wipe(key, sizeof key);
+    wipe(pt, sizeof pt);
+    wipe(&tmp, sizeof tmp);
+    return rc;
+}
+
 static void make_fixed_header(uint8_t hdr[SG2_FIXED_HDR_SIZE], uint8_t mode,
                               uint8_t flags) {
     hdr[0] = 'A';

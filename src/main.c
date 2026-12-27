@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.6.0"
+#define SIGIL_VERSION "0.7.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -41,21 +41,30 @@ static void print_usage(FILE *out) {
             "  atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]\n"
             "      Legacy v0/v0.1 text envelopes (pair-encoded, 8-32 char seed).\n"
             "  atlas-sigil keygen --out PRIVATE --pub PUBLIC\n"
+            "                   [--passphrase-file FILE] [--argon2-mem KiB]\n"
+            "                   [--argon2-time N] [--argon2-lanes N]\n"
             "      Generate an identity (Ed25519 + X25519 + ML-KEM-768 + ML-DSA-65).\n"
-            "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE])\n"
-            "                   [--in FILE] [--out FILE]\n"
+            "      --passphrase-file encrypts the private key file with Argon2id +\n"
+            "      XChaCha20-Poly1305 (ASKE; --argon2-* apply only with it).\n"
+            "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE\n"
+            "                   [--key-passphrase-file FILE]]) [--in FILE] [--out FILE]\n"
             "      Write a v2 binary envelope (passphrase/Argon2id or recipient/hybrid).\n"
             "      --sign-key signs with hybrid Ed25519 + ML-DSA-65 (legacy v1 keys\n"
-            "      produce an Ed25519-only trailer).  Optional: --argon2-mem KiB\n"
-            "      (default 65536), --argon2-time N (3), --argon2-lanes N (1).\n"
+            "      produce an Ed25519-only trailer); --key-passphrase-file unlocks an\n"
+            "      encrypted signing key.  Optional: --argon2-mem KiB (default 65536),\n"
+            "      --argon2-time N (3), --argon2-lanes N (1).\n"
             "  atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER]\n"
+            "                   [--key-passphrase-file FILE]\n"
             "                   [--allow-legacy-signature]) [--in FILE] [--out FILE]\n"
             "      Verify and decrypt a v2 binary envelope.  A v2 public identity\n"
             "      requires a hybrid Ed25519 + ML-DSA-65 trailer; legacy Ed25519-only\n"
             "      trailers are accepted with a v1 public key or --allow-legacy-signature.\n"
-            "  atlas-sigil sign --key PRIVATE [--in FILE] [--out FILE]\n"
+            "      --key-passphrase-file unlocks an encrypted private key.\n"
+            "  atlas-sigil sign --key PRIVATE [--key-passphrase-file FILE]\n"
+            "                   [--in FILE] [--out FILE]\n"
             "      Detached hybrid Ed25519 + ML-DSA-65 signature (legacy v1 keys\n"
-            "      produce an Ed25519-only signature).\n"
+            "      produce an Ed25519-only signature); --key-passphrase-file unlocks\n"
+            "      an encrypted key.\n"
             "  atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]\n"
             "                     [--allow-legacy-signature]\n"
             "      Verify a detached signature (exit 0 valid, 1 invalid).  A v2 public\n"
@@ -75,6 +84,7 @@ static void print_usage(FILE *out) {
             "or hybrid X25519 + ML-KEM-768, HKDF-SHA512, 1 MiB XChaCha20-Poly1305 chunks,\n"
             "with hybrid Ed25519 + ML-DSA-65 sender signatures.\n"
             "Private keys are written atomically with mode 0600 and never printed.\n"
+            "Encrypted private keys (ASKE) require --key-passphrase-file to use.\n"
             "\n"
             "Experimental: standards implemented from scratch, not audited, not for\n"
             "real secrets yet.\n",
@@ -758,14 +768,47 @@ static int read_small_file(const char *what, const char *path, uint8_t *buf,
     return rc;
 }
 
-static int load_secret_id(const char *what, const char *path, sg2_secret_id *sec) {
-    uint8_t buf[SG2_ID_SECRET_SIZE];
-    size_t len = 0;
+static int read_key_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX],
+                                    size_t *len_out);
+
+/* Load a secret identity from path: plain ASK1/ASK2, or an encrypted ASKE
+ * file unlocked with pass_path (required only for encrypted keys).  The
+ * decoded secret is zeroed on failure.  A passphrase file supplied with a
+ * plaintext key is rejected so users cannot believe a key is protected when
+ * it is not. */
+static int load_secret_id(const char *what, const char *path,
+                          const char *pass_path, sg2_secret_id *sec) {
+    uint8_t buf[SG2_KEYFILE_SIZE];
+    uint8_t kp[SG2_PASSPHRASE_MAX];
+    char err[160];
+    size_t len = 0, kpl = 0;
     int rc = read_small_file(what, path, buf, sizeof buf, &len);
-    if (rc == 0 && sg2_secret_id_decode(sec, buf, len) != 0) {
-        fprintf(stderr, "atlas-sigil: %s is not a valid private key file\n", what);
-        rc = -1;
+    memset(kp, 0, sizeof kp);
+    if (rc == 0) {
+        if (sg2_keyfile_is_encrypted(buf, len)) {
+            if (!pass_path) {
+                fprintf(stderr, "atlas-sigil: %s is encrypted; pass --key-passphrase-file FILE\n", what);
+                rc = -1;
+            } else if (read_key_passphrase_file(pass_path, kp, &kpl) != 0) {
+                rc = -1;
+            } else {
+                err[0] = '\0';
+                if (sg2_keyfile_unwrap(sec, buf, len, kp, kpl, err, sizeof err) != 0) {
+                    fprintf(stderr, "atlas-sigil: cannot unlock %s: %s\n",
+                            what, err[0] ? err : "invalid encrypted key file");
+                    rc = -1;
+                }
+            }
+        } else if (pass_path) {
+            fprintf(stderr, "atlas-sigil: %s is not encrypted; --key-passphrase-file is not needed\n", what);
+            rc = -1;
+        } else if (sg2_secret_id_decode(sec, buf, len) != 0) {
+            fprintf(stderr, "atlas-sigil: %s is not a valid private key file\n", what);
+            rc = -1;
+        }
     }
+    if (rc != 0) sigil_wipe(sec, sizeof *sec);
+    sigil_wipe(kp, sizeof kp);
     sigil_wipe(buf, sizeof buf);
     return rc;
 }
@@ -781,12 +824,13 @@ static int load_public_id(const char *what, const char *path, sg2_public_id *pub
     return rc;
 }
 
-/* v2 passphrase file: 16-256 bytes, one trailing newline (and CR) ignored. */
-static int read_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX],
-                                size_t *len_out) {
+/* Passphrase file: 16-256 bytes, one trailing newline (and CR) ignored. */
+static int read_passphrase_common(const char *what, const char *label,
+                                  const char *path, uint8_t out[SG2_PASSPHRASE_MAX],
+                                  size_t *len_out) {
     uint8_t buf[SG2_PASSPHRASE_MAX + 2];
     size_t got = 0;
-    int rc = read_small_file("passphrase file", path, buf, sizeof buf, &got);
+    int rc = read_small_file(what, path, buf, sizeof buf, &got);
     if (rc != 0) {
         sigil_wipe(buf, sizeof buf);
         return -1;
@@ -796,13 +840,13 @@ static int read_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX
         if (got > 0 && buf[got - 1] == '\r') got--;
     }
     if (got < SG2_PASSPHRASE_MIN || got > SG2_PASSPHRASE_MAX) {
-        fprintf(stderr, "atlas-sigil: v2 passphrase must be 16-256 bytes\n");
+        fprintf(stderr, "atlas-sigil: %s must be 16-256 bytes\n", label);
         sigil_wipe(buf, sizeof buf);
         return -1;
     }
     for (size_t i = 0; i < got; i++) {
         if (buf[i] == 0) {
-            fprintf(stderr, "atlas-sigil: passphrase contains a NUL byte\n");
+            fprintf(stderr, "atlas-sigil: %s contains a NUL byte\n", label);
             sigil_wipe(buf, sizeof buf);
             return -1;
         }
@@ -811,6 +855,18 @@ static int read_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX
     sigil_wipe(buf, sizeof buf);
     *len_out = got;
     return 0;
+}
+
+static int read_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX],
+                                size_t *len_out) {
+    return read_passphrase_common("passphrase file", "v2 passphrase", path,
+                                  out, len_out);
+}
+
+static int read_key_passphrase_file(const char *path, uint8_t out[SG2_PASSPHRASE_MAX],
+                                    size_t *len_out) {
+    return read_passphrase_common("key passphrase file", "key passphrase", path,
+                                  out, len_out);
 }
 
 static int parse_u32_opt(const char *s, uint32_t *out) {
@@ -826,17 +882,36 @@ static int parse_u32_opt(const char *s, uint32_t *out) {
 
 /* ---- keygen ---- */
 static int cmd_keygen(int argc, char **argv) {
-    const char *out_path = NULL, *pub_path = NULL;
+    const char *out_path = NULL, *pub_path = NULL, *pass_file = NULL;
+    int have_m = 0, have_t = 0, have_p = 0;
+    uint32_t m_val = 0, t_val = 0, p_val = 0;
     for (int i = 0; i < argc; i++) {
+        const char *arg = argv[i];
         const char **slot = NULL;
-        if (strcmp(argv[i], "--out") == 0) slot = &out_path;
-        else if (strcmp(argv[i], "--pub") == 0) slot = &pub_path;
-        else {
-            fprintf(stderr, "atlas-sigil: unknown keygen option '%s'\n", argv[i]);
+        if (strcmp(arg, "--out") == 0) slot = &out_path;
+        else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
+        else if (strcmp(arg, "--passphrase-file") == 0) slot = &pass_file;
+        else if (strcmp(arg, "--argon2-mem") == 0 || strcmp(arg, "--argon2-time") == 0 ||
+                 strcmp(arg, "--argon2-lanes") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
+                return 2;
+            }
+            uint32_t v;
+            if (parse_u32_opt(argv[++i], &v) != 0) {
+                fprintf(stderr, "atlas-sigil: invalid number for %s\n", arg);
+                return 2;
+            }
+            if (strcmp(arg, "--argon2-mem") == 0) { have_m = 1; m_val = v; }
+            else if (strcmp(arg, "--argon2-time") == 0) { have_t = 1; t_val = v; }
+            else { have_p = 1; p_val = v; }
+            continue;
+        } else {
+            fprintf(stderr, "atlas-sigil: unknown keygen option '%s'\n", arg);
             return 2;
         }
         if (i + 1 >= argc) {
-            fprintf(stderr, "atlas-sigil: %s needs a value\n", argv[i]);
+            fprintf(stderr, "atlas-sigil: %s needs a value\n", arg);
             return 2;
         }
         *slot = argv[++i];
@@ -853,13 +928,23 @@ static int cmd_keygen(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: --out and --pub must be different files\n");
         return 2;
     }
-    uint8_t rnd[SG2_ID_RANDOM_SIZE], sec_buf[SG2_ID_SECRET_SIZE], pub_buf[SG2_ID_PUBLIC_SIZE];
+    if (!pass_file && (have_m || have_t || have_p)) {
+        fprintf(stderr, "atlas-sigil: --argon2-* options require --passphrase-file\n");
+        return 2;
+    }
+    uint8_t rnd[SG2_ID_RANDOM_SIZE], krnd[SG2_KEYFILE_RANDOM_SIZE];
+    uint8_t priv_buf[SG2_KEYFILE_SIZE], pub_buf[SG2_ID_PUBLIC_SIZE];
+    uint8_t pass[SG2_PASSPHRASE_MAX];
+    size_t pass_len = 0, priv_len = 0;
     sg2_secret_id sec;
     sg2_public_id pub;
     sigil_output so, po;
+    char err[160];
     int rc = 1;
     memset(&sec, 0, sizeof sec);
     memset(&pub, 0, sizeof pub);
+    memset(krnd, 0, sizeof krnd);
+    memset(pass, 0, sizeof pass);
     if (sigil_random_bytes(rnd, sizeof rnd) != 0) {
         fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
         goto done;
@@ -869,14 +954,37 @@ static int cmd_keygen(int argc, char **argv) {
         goto done;
     }
     sigil_wipe(rnd, sizeof rnd);
-    sg2_secret_id_encode(sec_buf, &sec);
+    if (pass_file) {
+        uint32_t km = have_m ? m_val : SG2_ARGON_M_DEFAULT_KIB;
+        uint32_t kt = have_t ? t_val : SG2_ARGON_T_DEFAULT;
+        uint32_t kp = have_p ? p_val : SG2_ARGON_P_DEFAULT;
+        if (read_key_passphrase_file(pass_file, pass, &pass_len) != 0) goto done;
+        if (sigil_random_bytes(krnd, sizeof krnd) != 0) {
+            fprintf(stderr, "atlas-sigil: cannot read OS random source\n");
+            goto done;
+        }
+        err[0] = '\0';
+        if (sg2_keyfile_wrap(priv_buf, &sec, pass, pass_len, km, kt, kp,
+                             krnd, err, sizeof err) != 0) {
+            fprintf(stderr, "atlas-sigil: key encryption failed: %s\n",
+                    err[0] ? err : "invalid parameters");
+            goto done;
+        }
+        priv_len = SG2_KEYFILE_SIZE;
+    } else {
+        priv_len = sg2_secret_id_encode(priv_buf, &sec);
+        if (priv_len == 0) {
+            fprintf(stderr, "atlas-sigil: key encoding failed\n");
+            goto done;
+        }
+    }
     sg2_public_id_encode(pub_buf, &pub);
     if (output_open(&so, out_path, 0) != 0) goto done;
     if (output_open(&po, pub_path, 0) != 0) {
         output_abort(&so);
         goto done;
     }
-    if (write_all(so.fd, sec_buf, sizeof sec_buf) != 0 ||
+    if (write_all(so.fd, priv_buf, priv_len) != 0 ||
         write_all(po.fd, pub_buf, sizeof pub_buf) != 0) {
         fprintf(stderr, "atlas-sigil: cannot write key files: %s\n", strerror(errno));
         output_abort(&so);
@@ -891,11 +999,14 @@ static int cmd_keygen(int argc, char **argv) {
         (void)unlink(pub_path);
         goto done;
     }
-    printf("keygen: wrote private key and public identity (hybrid Ed25519 + ML-DSA-65 signatures)\n");
+    printf("keygen: wrote %s private key and public identity (hybrid Ed25519 + ML-DSA-65 signatures)\n",
+           pass_file ? "passphrase-protected" : "plain");
     rc = 0;
 done:
     sigil_wipe(rnd, sizeof rnd);
-    sigil_wipe(sec_buf, sizeof sec_buf);
+    sigil_wipe(krnd, sizeof krnd);
+    sigil_wipe(pass, sizeof pass);
+    sigil_wipe(priv_buf, sizeof priv_buf);
     sigil_wipe(&sec, sizeof sec);
     return rc;
 }
@@ -903,6 +1014,7 @@ done:
 /* ---- seal ---- */
 static int cmd_seal(int argc, char **argv) {
     const char *seed_file = NULL, *pub_path = NULL, *sign_key = NULL;
+    const char *key_pass_file = NULL;
     const char *in_path = NULL, *out_path = NULL;
     int have_m = 0, have_t = 0, have_p = 0;
     uint32_t m_val = 0, t_val = 0, p_val = 0;
@@ -912,6 +1024,7 @@ static int cmd_seal(int argc, char **argv) {
         if (strcmp(arg, "--seed-file") == 0) slot = &seed_file;
         else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
         else if (strcmp(arg, "--sign-key") == 0) slot = &sign_key;
+        else if (strcmp(arg, "--key-passphrase-file") == 0) slot = &key_pass_file;
         else if (strcmp(arg, "--in") == 0) slot = &in_path;
         else if (strcmp(arg, "--out") == 0) slot = &out_path;
         else if (strcmp(arg, "--argon2-mem") == 0 || strcmp(arg, "--argon2-time") == 0 ||
@@ -945,6 +1058,10 @@ static int cmd_seal(int argc, char **argv) {
     }
     if (seed_file && sign_key) {
         fprintf(stderr, "atlas-sigil: --sign-key requires --pub (recipient mode)\n");
+        return 2;
+    }
+    if (key_pass_file && !sign_key) {
+        fprintf(stderr, "atlas-sigil: --key-passphrase-file requires --sign-key\n");
         return 2;
     }
     if (pub_path && (have_m || have_t || have_p)) {
@@ -982,7 +1099,7 @@ static int cmd_seal(int argc, char **argv) {
         opt.mode = SG2_MODE_RECIPIENT;
         opt.recipient = &recip;
         if (sign_key) {
-            if (load_secret_id("signing key", sign_key, &signer) != 0) goto cleanup;
+            if (load_secret_id("signing key", sign_key, key_pass_file, &signer) != 0) goto cleanup;
             opt.sign_seed = signer.ed_seed;
             if (signer.has_mldsa) {
                 if (sigil_random_bytes(sign_rnd, sizeof sign_rnd) != 0) {
@@ -1026,6 +1143,7 @@ cleanup:
 /* ---- open ---- */
 static int cmd_open(int argc, char **argv) {
     const char *seed_file = NULL, *key_path = NULL, *pub_path = NULL;
+    const char *key_pass_file = NULL;
     const char *in_path = NULL, *out_path = NULL;
     int allow_legacy_sig = 0;
     for (int i = 0; i < argc; i++) {
@@ -1034,6 +1152,7 @@ static int cmd_open(int argc, char **argv) {
         if (strcmp(arg, "--allow-legacy-signature") == 0) { allow_legacy_sig = 1; continue; }
         if (strcmp(arg, "--seed-file") == 0) slot = &seed_file;
         else if (strcmp(arg, "--key") == 0) slot = &key_path;
+        else if (strcmp(arg, "--key-passphrase-file") == 0) slot = &key_pass_file;
         else if (strcmp(arg, "--pub") == 0) slot = &pub_path;
         else if (strcmp(arg, "--in") == 0) slot = &in_path;
         else if (strcmp(arg, "--out") == 0) slot = &out_path;
@@ -1055,6 +1174,10 @@ static int cmd_open(int argc, char **argv) {
         fprintf(stderr, "atlas-sigil: --pub is only valid with --key\n");
         return 2;
     }
+    if (key_pass_file && !key_path) {
+        fprintf(stderr, "atlas-sigil: --key-passphrase-file requires --key\n");
+        return 2;
+    }
 
     uint8_t pass[SG2_PASSPHRASE_MAX];
     size_t pass_len = 0;
@@ -1074,7 +1197,7 @@ static int cmd_open(int argc, char **argv) {
         opt.passphrase = pass;
         opt.passphrase_len = pass_len;
     } else {
-        if (load_secret_id("recipient private key", key_path, &sec) != 0) goto cleanup;
+        if (load_secret_id("recipient private key", key_path, key_pass_file, &sec) != 0) goto cleanup;
         opt.mode = SG2_MODE_RECIPIENT;
         opt.recipient_sk = &sec;
         if (pub_path) {
@@ -1155,11 +1278,13 @@ done:
 }
 
 static int cmd_sign(int argc, char **argv) {
-    const char *key_path = NULL, *in_path = NULL, *out_path = NULL;
+    const char *key_path = NULL, *key_pass_file = NULL;
+    const char *in_path = NULL, *out_path = NULL;
     for (int i = 0; i < argc; i++) {
         const char *arg = argv[i];
         const char **slot = NULL;
         if (strcmp(arg, "--key") == 0) slot = &key_path;
+        else if (strcmp(arg, "--key-passphrase-file") == 0) slot = &key_pass_file;
         else if (strcmp(arg, "--in") == 0) slot = &in_path;
         else if (strcmp(arg, "--out") == 0) slot = &out_path;
         else {
@@ -1184,7 +1309,7 @@ static int cmd_sign(int argc, char **argv) {
     sigil_output out;
     memset(&sec, 0, sizeof sec);
     memset(pq_rnd, 0, sizeof pq_rnd);
-    if (load_secret_id("signing key", key_path, &sec) != 0) goto cleanup;
+    if (load_secret_id("signing key", key_path, key_pass_file, &sec) != 0) goto cleanup;
     in_fd = input_open(in_path);
     if (in_fd < 0) goto cleanup;
     if (hash_stream_domain(in_fd, digest) != 0) goto cleanup;

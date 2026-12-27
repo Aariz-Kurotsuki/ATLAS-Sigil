@@ -118,6 +118,23 @@
 #define SG2_ID_RANDOM_SIZE (128u + SG_MLDSA65_SEED_BYTES) /* 160:
     ed seed(32) || x secret(32) || ML-KEM d(32) || ML-KEM z(32) || ML-DSA xi(32) */
 
+/* Encrypted private key file (v0.7.0): a passphrase-wrapped ASK2 bundle.
+ *   "ASKE" || version(1) || m_kib LE32 || t LE32 || p LE32 ||
+ *   salt(16) || nonce(24) || ciphertext(2501) || tag(16)   = 2574 bytes
+ * Argon2id(passphrase, salt, m/t/p) derives a 32-byte key; XChaCha20-Poly1305
+ * seals the 2501-byte ASK2 bundle with AAD = the first 57 header bytes.  The
+ * Argon2id bounds/defaults are the same as seed-mode envelopes; tampering with
+ * any header byte (including parameters), wrong passphrase, truncation or
+ * trailing data fails closed.  Plain ASK1/ASK2 files remain accepted. */
+#define SG2_KEYFILE_MAGIC0 'A'
+#define SG2_KEYFILE_MAGIC1 'S'
+#define SG2_KEYFILE_MAGIC2 'K'
+#define SG2_KEYFILE_MAGIC3 'E'
+#define SG2_KEYFILE_VERSION 1u
+#define SG2_KEYFILE_HDR_SIZE (4u + 1u + 4u + 4u + 4u + SG2_SALT_SIZE + 24u) /* 57 */
+#define SG2_KEYFILE_RANDOM_SIZE (SG2_SALT_SIZE + 24u) /* 40: salt || nonce */
+#define SG2_KEYFILE_SIZE (SG2_KEYFILE_HDR_SIZE + SG2_ID_SECRET_SIZE + SG2_TAG_SIZE) /* 2574 */
+
 typedef struct {
     uint8_t ed_seed[32];                    /* Ed25519 signing seed */
     uint8_t x_secret[32];                   /* X25519 secret */
@@ -183,6 +200,26 @@ size_t sg2_secret_id_encode(uint8_t out[SG2_ID_SECRET_SIZE], const sg2_secret_id
 int sg2_secret_id_decode(sg2_secret_id *sec, const uint8_t *in, size_t len);
 size_t sg2_public_id_encode(uint8_t out[SG2_ID_PUBLIC_SIZE], const sg2_public_id *pub);
 int sg2_public_id_decode(sg2_public_id *pub, const uint8_t *in, size_t len);
+
+/* Encrypted private key files ("ASKE").  sg2_keyfile_is_encrypted returns 1
+ * iff in/len look like an ASKE file (magic + exact length), 0 otherwise.
+ * Wrap encodes a v2 secret identity (has_mldsa=1 only), derives the key with
+ * Argon2id using the given parameters (bounds: SG2_ARGON_*; defaults are the
+ * caller's choice, normally SG2_ARGON_*_DEFAULT) and seals it with
+ * XChaCha20-Poly1305.  random must be SG2_KEYFILE_RANDOM_SIZE CSPRNG bytes
+ * (salt || nonce).  Unwrap validates the header/bounds, derives the key with
+ * the header's parameters and decrypts; on failure *sec is zeroed.  Passphrase
+ * rules are SG2_PASSPHRASE_MIN..MAX (16-256 bytes).  Both return 0 or -1 with
+ * error text via err_out when non-NULL. */
+int sg2_keyfile_is_encrypted(const uint8_t *in, size_t len);
+int sg2_keyfile_wrap(uint8_t out[SG2_KEYFILE_SIZE], const sg2_secret_id *sec,
+                     const uint8_t *passphrase, size_t passphrase_len,
+                     uint32_t argon_m_kib, uint32_t argon_t, uint32_t argon_p,
+                     const uint8_t random[SG2_KEYFILE_RANDOM_SIZE],
+                     char *err_out, size_t err_n);
+int sg2_keyfile_unwrap(sg2_secret_id *sec, const uint8_t *in, size_t len,
+                       const uint8_t *passphrase, size_t passphrase_len,
+                       char *err_out, size_t err_n);
 
 /* Streaming seal: read plaintext from in_fd until EOF, write one v2 envelope
  * to out_fd.  random must hold 16 bytes (seed mode: salt) or 64 bytes

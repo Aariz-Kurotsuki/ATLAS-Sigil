@@ -135,3 +135,9 @@ removed from the worktree, and M11/M12 below were added.)
   trailers and detached signatures by default; legacy still works with v1 public keys or explicit
   `--allow-legacy-signature` opt-in (warning on stderr); library callers opt in by passing only the
   bare `expected_signer` Ed25519 key. Tests and docs updated.
+- M14 (v0.7.0): encrypted private key files — `keygen --passphrase-file` writes a 2574-byte
+  `ASKE` file (Argon2id with seed-mode bounds + XChaCha20-Poly1305 over the `ASK2` bundle,
+  header bound as AAD); `seal --sign-key`, `open --key` and `sign --key` unlock it with
+  `--key-passphrase-file`. Plain `ASK1`/`ASK2` keys unchanged; wrong passphrase/tamper and
+  missing passphrase fail closed; passing `--key-passphrase-file` for a plaintext key is
+  rejected. Library wrap/unwrap API, 33 new library checks, CLI tests and docs updated.

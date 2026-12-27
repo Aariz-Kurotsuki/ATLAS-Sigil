@@ -13,7 +13,7 @@ It ships as two front ends over the same C99 engine:
 - **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
   the legacy v0.1 text format (unchanged in v0.4).
 
-> **Stage: v0.6 experimental (unreviewed, not audited).** The v2 envelope is
+> **Stage: v0.7 experimental (unreviewed, not audited).** The v2 envelope is
 > implemented end-to-end from standard primitives written from scratch and
 > checked against published vectors, but the composition itself has no external
 > review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
@@ -65,6 +65,13 @@ The **v2 envelope (format `0x02`)** provides:
 - **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
   ML-KEM-768 + ML-DSA-65; `ASK2`/`ASP2`), hybrid `sign`/`verify` (legacy
   `ASS1` Ed25519 signatures still verify), `hash`, `bench`.
+- **Encrypted private keys (opt-in):** `keygen --passphrase-file` writes a
+  2574-byte `ASKE` private key wrapped with Argon2id + XChaCha20-Poly1305
+  (same 16–256 byte passphrase rule and Argon2id bounds as seed mode).
+  `seal --sign-key`, `open --key` and `sign --key` unlock it with
+  `--key-passphrase-file`. Plain `ASK1`/`ASK2` keys still work; an encrypted
+  key without its passphrase file is refused, as is a passphrase option for a
+  plaintext key.
 
 ML-DSA-65 (FIPS 204) is implemented from scratch in `mldsa.c` and verified
 against 17 official NIST ACVP sample vectors. v0.5 wires it into v2 identities,
@@ -110,6 +117,11 @@ atlas-sigil sign --key sender.key --in note.txt --out note.sig
 atlas-sigil verify --pub sender.pub --sig note.sig --in note.txt
 atlas-sigil hash --in note.txt
 atlas-sigil bench
+
+# Optional: encrypt the private key at rest with a passphrase file.
+atlas-sigil keygen --out enc.key --pub enc.pub --passphrase-file keypass.txt
+atlas-sigil sign --key enc.key --key-passphrase-file keypass.txt --in note.txt --out enc.sig
+atlas-sigil verify --pub enc.pub --sig enc.sig --in note.txt
 ```
 
 - `--in` / `--out` default to stdin/stdout; `-` means the same.
@@ -117,6 +129,12 @@ atlas-sigil bench
   `--pub` (recipient mode). `--sign-key` is only valid in recipient mode.
   `--argon2-mem KiB`, `--argon2-time N` and `--argon2-lanes N` tune seed
   mode only (defaults: 65536 KiB, 3, 1; limits: 8192–262144 KiB, 1–64, 1–16).
+  `keygen --passphrase-file` accepts the same `--argon2-*` tunings for the
+  encrypted key file; they are rejected without `--passphrase-file`.
+- Encrypted private keys are unlocked with `--key-passphrase-file FILE` on
+  `seal --sign-key`, `open --key` and `sign --key`. Missing or wrong
+  passphrases fail closed with no output file; `--key-passphrase-file` on a
+  plaintext `ASK1`/`ASK2` key is rejected.
 - `open` stages plaintext and releases it only after every chunk verifies.
   A signed envelope requires `--pub SIGNER`; an unsigned envelope rejects
   `--pub`. A v2 public identity requires a hybrid trailer/signature; legacy
@@ -198,7 +216,7 @@ security; do not protect real secrets with this release.
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version` (`0.6.0`), `present`,
+  [--json]`: `node`, `contract` (1), `version` (`0.7.0`), `present`,
   `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
   `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.

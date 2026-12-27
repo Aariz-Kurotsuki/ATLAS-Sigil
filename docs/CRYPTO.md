@@ -1,4 +1,4 @@
-# ATLAS-Sigil cryptography reference (v0.4 / envelope v2)
+# ATLAS-Sigil cryptography reference (v0.7 / envelope v2)
 
 **Status: experimental, unreviewed, not audited.** Every primitive and the v2
 envelope are implemented from scratch in C99 and checked against published
@@ -37,7 +37,7 @@ not been independently reviewed.
 | X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (97) |
 | ML-KEM-768 | FIPS 203 | `src/mlkem.c` | `tests/test_mlkem.c` (17, incl. 7 ACVP) |
 | ML-DSA-65 | FIPS 204 | `src/mldsa.c` | `tests/test_mldsa.c` (67, incl. 17 ACVP) |
-| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (197) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
+| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (241) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
 
 Only C99, libc and POSIX are linked into the engine. No OpenSSL or other
 crypto library is used by `atlas-sigil`. Python/OpenSSL were used only as
@@ -56,7 +56,7 @@ independent cross-checks during development.
 | Ed25519 | RFC 8032 §7.1 TEST 1, 2, 3, SHA(abc) and TEST 1024; tamper and malformed-signature tests. |
 | ML-KEM-768 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`, retrieved 2026-12-27. `tests/vectors_mlkem768_acvp.txt` records the URLs and holds 2 keyGen, 3 encapsulation and 2 decapsulation cases (7 total). |
 | ML-DSA-65 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-DSA-keyGen-FIPS204`, `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204`, retrieved 2026-12-27. `tests/vectors_mldsa65_acvp.txt` records the URLs and holds 2 keyGen, 6 sigGen (external, internal and externalMu; deterministic and hedged) and 9 sigVer (valid plus negative) cases (17 total). Extra tests cover determinism, context lengths 0/5/255/256, external/internal equivalence, tampering, malformed hints and bad arguments. |
-| v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. Identity and signature tests cover v1 and v2 identity bundles, legacy Ed25519-only trailers/detached signatures, hybrid Ed25519 + ML-DSA-65 trailers/detached signatures, expected-signer mismatches (Ed25519, ML-DSA-65 and full identity), and every trailer region. |
+| v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. Identity and signature tests cover v1 and v2 identity bundles, encrypted private key files (wrap/unwrap, wrong passphrase, header/ciphertext/tag tampering, bounds), legacy Ed25519-only trailers/detached signatures, hybrid Ed25519 + ML-DSA-65 trailers/detached signatures, expected-signer mismatches (Ed25519, ML-DSA-65 and full identity), downgrade protection, and every trailer region. |
 
 `tests/test_sigil2.c` also pins one **self-generated regression digest**:
 the SHA-256 of a fixed seed-mode envelope built from a fixed plaintext,
@@ -83,6 +83,8 @@ This is a change-detector for our own format, **not** an external vector.
   (trailers) and `ATLAS-SIGIL-V2-DETACHED` (detached signature files).
 - Identity bundles: legacy `ASK1` 2469 / `ASP1` 1253 bytes; v2 `ASK2`
   2501 / `ASP2` 3205 bytes.
+- Encrypted private key file: magic `"ASKE"`, version 1, fixed **2574 bytes**
+  (57-byte header + 2501-byte sealed `ASK2` + 16-byte tag).
 
 ## 5. Envelope format
 
@@ -315,6 +317,56 @@ public file is derived separately by keygen and is also written atomically
 (with 0600 permissions from the temporary file; users may `chmod 644` it).
 Keygen refuses stdout and identical output paths.
 
+### 5.6.1 Encrypted private key files ("ASKE")
+
+A private key can be stored passphrase-wrapped instead of as a plain
+`ASK1`/`ASK2` file. This wraps the complete 2501-byte `ASK2` bundle; the
+public file is unchanged. Layout — **2574 bytes**:
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 4 | `"ASKE"` |
+| 4 | 1 | version `1` |
+| 5 | 4 | Argon2id memory `m_kib` (LE32) |
+| 9 | 4 | Argon2id iterations `t` (LE32) |
+| 13 | 4 | Argon2id lanes `p` (LE32) |
+| 17 | 16 | Argon2id salt |
+| 33 | 24 | XChaCha20-Poly1305 nonce |
+| 57 | 2501 | ciphertext of the `ASK2` bundle |
+| 2558 | 16 | Poly1305 tag |
+
+```text
+key = Argon2id(passphrase, salt, m_kib, t, p -> 32 bytes)
+(ciphertext, tag) = XChaCha20-Poly1305.Seal(key, nonce,
+                     AAD = header[0..57), plaintext = ASK2(2501))
+```
+
+- Passphrase rules are the v2 rules: 16–256 bytes (one trailing LF/CRLF
+  stripped from a passphrase file). Argon2id bounds and defaults are the same
+  as seed-mode envelopes (8–256 MiB, t 1–64, p 1–16; defaults 64 MiB, t=3,
+  p=1).
+- Wrapping requires a v2 identity (`has_mldsa = 1`); the plaintext is the
+  canonical `ASK2` encoding. Salt and nonce come from the caller's CSPRNG
+  (40 bytes: salt || nonce); the CLI draws them fresh from OS randomness.
+- Unwrap accepts only the exact magic, version and 2574-byte length, validates
+  the header's Argon2id bounds **before** allocating working memory (so an
+  untrusted file can request at most 256 MiB), derives the key with the
+  header's parameters (all header bytes are AEAD AAD), decrypts, and then
+  decodes the plaintext as a v2 identity. Wrong passphrase, any header/body
+  tamper, wrong version, invalid parameters or a failed decode all return
+  failure with the output identity zeroed; no plaintext is released.
+- CLI: `keygen --passphrase-file FILE [--argon2-mem KiB --argon2-time N
+  --argon2-lanes N]` writes an `ASKE` private key (mode 0600) instead of
+  `ASK2`. `seal --sign-key`, `open --key` and `sign --key` accept an
+  optional `--key-passphrase-file FILE` to unlock it. An encrypted key without
+  that option is refused with a message naming the option; passing the option
+  for an unencrypted `ASK1`/`ASK2` key is rejected so the key's protection
+  state is never ambiguous. A legacy `ASK1` key cannot be wrapped (it has no
+  ML-DSA-65 key), but it remains usable unwrapped.
+- This protects keys at rest only. While a command runs, the unwrapped secret
+  identity and passphrase exist in process memory (wiped after use). It is not
+  protection against a compromised host or memory disclosure.
+
 ### 5.7 Detached signatures (CLI)
 
 `atlas-sigil sign` writes a file in one of the same two signature layouts as
@@ -392,27 +444,35 @@ not audited.
   signer (Ed25519, ML-DSA-65 or full identity), inconsistent expected signers,
   hybrid trailer without a full v2 expected identity, legacy trailer for a v2
   expected identity (downgrade protection), expected hybrid identity without
-  an ML-DSA-65 key, signed envelope without expected signer, unsigned envelope
+  an ML-DSA-65 key, encrypted key file with bad magic/version/length/Argon2id
+  bounds, wrong key passphrase, tampered key header/ciphertext/tag, encrypted
+  key used without `--key-passphrase-file`, `--key-passphrase-file` used with
+  a plaintext key, signed envelope without expected signer, unsigned envelope
   with expected signer, and I/O errors.
 - The legacy `encrypt`/`decrypt` commands and their v0/v0.1 format are
   unchanged; v2 shares no wire format with them. `open` accepts only v2
   binary envelopes (use `decrypt` for legacy text).
 
-## 7. CLI summary (v0.6.0)
+## 7. CLI summary (v0.7.0)
 
 ```text
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
 atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]
 
 atlas-sigil keygen --out PRIVATE --pub PUBLIC
+                 [--passphrase-file FILE] [--argon2-mem KiB]
+                 [--argon2-time N] [--argon2-lanes N]
 
-atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE])
+atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE
+                 [--key-passphrase-file FILE]])
                  [--in FILE] [--out FILE]
                  [--argon2-mem KiB] [--argon2-time N] [--argon2-lanes N]
 atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER
+                 [--key-passphrase-file FILE]
                  [--allow-legacy-signature]]) [--in FILE] [--out FILE]
 
-atlas-sigil sign --key PRIVATE [--in FILE] [--out FILE]
+atlas-sigil sign --key PRIVATE [--key-passphrase-file FILE]
+                 [--in FILE] [--out FILE]
 atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]
                  [--allow-legacy-signature]
 
@@ -427,18 +487,26 @@ atlas-sigil --help
   LF/CRLF stripped). `--argon2-*` options apply only to seed mode and are
   rejected with `--pub`.
 - `keygen` writes v2 identities (`ASK2`/`ASP2`, with ML-DSA-65 keys).
+  With `--passphrase-file`, the private key is written as a 2574-byte
+  encrypted `ASKE` file (Argon2id + XChaCha20-Poly1305); `--argon2-*` options
+  are accepted only with `--passphrase-file`.
 - `seal --pub` uses recipient mode; `--sign-key` adds a hybrid Ed25519 +
   ML-DSA-65 trailer for v2 keys (a legacy v1 key produces an Ed25519-only
-  trailer with a note on stderr).
+  trailer with a note on stderr). `--key-passphrase-file` unlocks an encrypted
+  signing key.
 - `open --key` requires `--pub` for signed envelopes and rejects `--pub` on
   unsigned ones. With a v2 public identity, a legacy Ed25519-only trailer is
   refused by default (downgrade protection); `--allow-legacy-signature`
   explicitly accepts it with a stderr warning. A v1 public identity only
-  verifies legacy trailers.
+  verifies legacy trailers. `--key-passphrase-file` unlocks an encrypted
+  recipient key.
 - `sign` writes hybrid detached signatures for v2 keys (legacy Ed25519-only
-  for v1 keys). `verify` accepts both, but a v2 public identity requires a
-  hybrid signature unless `--allow-legacy-signature` is passed (warning
-  printed).
+  for v1 keys) and accepts `--key-passphrase-file` for an encrypted key.
+  `verify` accepts both, but a v2 public identity requires a hybrid signature
+  unless `--allow-legacy-signature` is passed (warning printed).
+- Encrypted private keys are unlocked by `seal --sign-key`, `open --key` and
+  `sign --key` with `--key-passphrase-file`; omitting it when the key is
+  encrypted fails closed, and supplying it for a plaintext key is an error.
 - `--in -` / omitted reads stdin; `--out -` / omitted writes stdout. For
   `open` to stdout, plaintext is staged in an unlinked temporary file and
   copied only after verification succeeds.
@@ -466,6 +534,12 @@ atlas-sigil --help
   64 MiB default raises attacker cost but does not create entropy.
 - **Untrusted envelopes can request up to 256 MiB** of Argon2id memory; this is
   bounded but still a local resource cost.
+- **Encrypted private key files protect keys at rest only.** Unlocking uses
+  Argon2id (default 64 MiB, t=3; about 0.8 s on the development machine) and
+  XChaCha20-Poly1305; a weak passphrase remains weak, and a compromised host
+  or memory disclosure sees the unwrapped key. There is no rekey/convert
+  command yet (wrap new keys at `keygen` time), and plaintext `ASK1`/`ASK2`
+  keys remain supported for compatibility.
 - **Downgrade protection is CLI/library policy, not a new wire version.** A
   v2 public identity refuses legacy Ed25519-only trailers and detached
   signatures by default; accepting them requires the explicit

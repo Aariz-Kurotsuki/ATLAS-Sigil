@@ -59,6 +59,95 @@ if "$BIN" keygen --out "$TMP/x.key" --pub "$TMP/x.pub" extra >/dev/null 2>&1; th
     fail "keygen accepted unknown option"
 fi
 
+# ---- encrypted private keys (ASKE) ----
+KEYPASS="$TMP/keypass"
+printf 'key-protection-passphrase-2026\n' > "$KEYPASS"
+KEYWRONG="$TMP/keywrong"
+printf 'wrong-key-protection-passphrase-2026\n' > "$KEYWRONG"
+"$BIN" keygen --out "$TMP/enc.key" --pub "$TMP/enc.pub" \
+    --passphrase-file "$KEYPASS" --argon2-mem 8192 --argon2-time 1 \
+    --argon2-lanes 1 >/dev/null || fail "keygen encrypted key"
+[ "$(fsize "$TMP/enc.key")" = 2574 ] || fail "encrypted key size: $(fsize "$TMP/enc.key")"
+[ "$(hdr5 "$TMP/enc.key")" = "41534b4501" ] ||
+    fail "encrypted key magic/version: $(hdr5 "$TMP/enc.key")"
+[ "$(stat -c %a "$TMP/enc.key")" = 600 ] || fail "encrypted key mode is not 0600"
+[ "$(fsize "$TMP/enc.pub")" = 3205 ] || fail "encrypted key public size"
+
+# Argon2 tunings require --passphrase-file and are validated before writing.
+if "$BIN" keygen --out "$TMP/na.key" --pub "$TMP/na.pub" --argon2-mem 8192 >/dev/null 2>&1; then
+    fail "keygen accepted --argon2-* without --passphrase-file"
+fi
+[ ! -e "$TMP/na.key" ] && [ ! -e "$TMP/na.pub" ] || fail "keygen left files after rejected argon option"
+if "$BIN" keygen --out "$TMP/nb.key" --pub "$TMP/nb.pub" --passphrase-file "$KEYPASS" \
+        --argon2-mem 4096 >/dev/null 2>&1; then
+    fail "keygen accepted out-of-range Argon2 memory"
+fi
+[ ! -e "$TMP/nb.key" ] && [ ! -e "$TMP/nb.pub" ] || fail "keygen left files after invalid argon params"
+
+# Detached signing with an encrypted key.
+"$BIN" sign --key "$TMP/enc.key" --key-passphrase-file "$KEYPASS" \
+    --in "$TMP/msg" --out "$TMP/enc.sig" || fail "sign with encrypted key"
+[ "$(fsize "$TMP/enc.sig")" = 5363 ] || fail "encrypted-key signature size"
+out="$("$BIN" verify --pub "$TMP/enc.pub" --sig "$TMP/enc.sig" --in "$TMP/msg")" ||
+    fail "verify signature from encrypted key"
+[ "$out" = "signature valid" ] || fail "encrypted-key verify output: $out"
+
+if "$BIN" sign --key "$TMP/enc.key" --in "$TMP/msg" --out "$TMP/enc-missing.sig" \
+        2>"$TMP/enc-missing.err"; then
+    fail "encrypted key used without passphrase"
+fi
+[ ! -e "$TMP/enc-missing.sig" ] || fail "missing key passphrase left output"
+grep -q 'key-passphrase-file' "$TMP/enc-missing.err" ||
+    fail "missing key passphrase error did not mention --key-passphrase-file"
+if "$BIN" sign --key "$TMP/enc.key" --key-passphrase-file "$KEYWRONG" \
+        --in "$TMP/msg" --out "$TMP/enc-wrong.sig" 2>/dev/null; then
+    fail "encrypted key unlocked with wrong passphrase"
+fi
+[ ! -e "$TMP/enc-wrong.sig" ] || fail "wrong key passphrase left output"
+if "$BIN" sign --key "$TMP/signer.key" --key-passphrase-file "$KEYPASS" \
+        --in "$TMP/msg" --out "$TMP/plain-with-pass.sig" 2>/dev/null; then
+    fail "plaintext key accepted --key-passphrase-file"
+fi
+[ ! -e "$TMP/plain-with-pass.sig" ] || fail "rejected plaintext key option left output"
+cp "$TMP/enc.key" "$TMP/enc.tampered.key"
+flip_byte "$TMP/enc.tampered.key" 80
+if "$BIN" sign --key "$TMP/enc.tampered.key" --key-passphrase-file "$KEYPASS" \
+        --in "$TMP/msg" --out "$TMP/enc-tampered.sig" 2>/dev/null; then
+    fail "tampered encrypted key accepted"
+fi
+[ ! -e "$TMP/enc-tampered.sig" ] || fail "tampered encrypted key left output"
+
+# Signed envelope with an encrypted signing key.
+"$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/enc.key" \
+    --key-passphrase-file "$KEYPASS" --in "$TMP/msg" --out "$TMP/encsigned.ct" ||
+    fail "seal signed by encrypted key"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/enc.pub" \
+    --in "$TMP/encsigned.ct" --out "$TMP/encsigned.pt" ||
+    fail "open envelope signed by encrypted key"
+cmp -s "$TMP/msg" "$TMP/encsigned.pt" || fail "encrypted signing key roundtrip"
+
+# Recipient private key encrypted at rest.
+"$BIN" keygen --out "$TMP/encalice.key" --pub "$TMP/encalice.pub" \
+    --passphrase-file "$KEYPASS" --argon2-mem 8192 --argon2-time 1 >/dev/null ||
+    fail "keygen encrypted recipient key"
+[ "$(fsize "$TMP/encalice.key")" = 2574 ] || fail "encrypted recipient key size"
+"$BIN" seal --pub "$TMP/encalice.pub" --in "$TMP/msg" --out "$TMP/encalice.ct" ||
+    fail "seal to encrypted-key recipient"
+"$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$KEYPASS" \
+    --in "$TMP/encalice.ct" --out "$TMP/encalice.pt" ||
+    fail "open with encrypted recipient key"
+cmp -s "$TMP/msg" "$TMP/encalice.pt" || fail "encrypted recipient key roundtrip"
+if "$BIN" open --key "$TMP/encalice.key" --in "$TMP/encalice.ct" \
+        --out "$TMP/encalice-missing.pt" 2>/dev/null; then
+    fail "encrypted recipient key opened without passphrase"
+fi
+[ ! -e "$TMP/encalice-missing.pt" ] || fail "missing recipient passphrase left output"
+if "$BIN" open --key "$TMP/encalice.key" --key-passphrase-file "$KEYWRONG" \
+        --in "$TMP/encalice.ct" --out "$TMP/encalice-wrong.pt" 2>/dev/null; then
+    fail "encrypted recipient key opened with wrong passphrase"
+fi
+[ ! -e "$TMP/encalice-wrong.pt" ] || fail "wrong recipient passphrase left output"
+
 # ---- seed mode: empty, small, exact chunk, multi-chunk ----
 for f in empty msg; do
     "$BIN" seal --seed-file "$PASS" --argon2-mem 8192 --argon2-time 1 \
@@ -385,6 +474,8 @@ expect_usage open
 expect_usage sign
 expect_usage verify
 expect_usage seal --seed-file "$PASS" --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct"
+expect_usage seal --pub "$TMP/alice.pub" --key-passphrase-file "$KEYPASS" --in "$TMP/msg" --out "$TMP/u.ct"
+expect_usage open --seed-file "$PASS" --key-passphrase-file "$KEYPASS" --in "$TMP/msg.seed.ct" --out "$TMP/u.pt"
 expect_usage seal --pub "$TMP/alice.pub" --in "$TMP/msg" --out "$TMP/u.ct" --bogus 1
 expect_usage open --seed-file "$PASS" --pub "$TMP/signer.pub" --in "$TMP/msg.rec.ct" --out "$TMP/u.pt"
 expect_usage hash --bogus

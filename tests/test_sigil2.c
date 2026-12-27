@@ -104,6 +104,133 @@ static void fill_pattern(uint8_t *b, size_t n, unsigned seed) {
     }
 }
 
+static int contains_bytes(const uint8_t *hay, size_t n,
+                          const uint8_t *needle, size_t m) {
+    if (m == 0 || n < m) return 0;
+    for (size_t i = 0; i + m <= n; i++)
+        if (memcmp(hay + i, needle, m) == 0) return 1;
+    return 0;
+}
+
+/* --- encrypted private key file tests ("ASKE") --- */
+static void test_keyfiles(const sg2_secret_id *sec, const sg2_public_id *pub) {
+    static const uint8_t pass[] = "correct horse battery staple";
+    static const uint8_t wrong[] = "incorrect horse battery staple";
+    static const uint8_t shortpass[] = "too-short";
+    const size_t passlen = sizeof pass - 1u, wronglen = sizeof wrong - 1u;
+    uint8_t rnd[SG2_KEYFILE_RANDOM_SIZE], rnd2[SG2_KEYFILE_RANDOM_SIZE];
+    uint8_t w1[SG2_KEYFILE_SIZE], w2[SG2_KEYFILE_SIZE], tmp[SG2_KEYFILE_SIZE];
+    sg2_secret_id out, v1;
+    sg2_public_id derived;
+    char err[160];
+    size_t i;
+
+    for (i = 0; i < sizeof rnd; i++) {
+        rnd[i] = (uint8_t)(0x30 + i);
+        rnd2[i] = (uint8_t)(0x70 + i);
+    }
+    memset(&out, 0x55, sizeof out);
+    check(sg2_keyfile_is_encrypted(NULL, 0) == 0, "keyfile NULL not encrypted");
+    check(sg2_keyfile_is_encrypted(w1, 0) == 0, "keyfile short not encrypted");
+    check(sg2_keyfile_wrap(w1, sec, pass, passlen, 8192u, 1u, 1u, rnd,
+                           err, sizeof err) == 0, "keyfile wrap low-cost Argon2id");
+    check(sg2_keyfile_is_encrypted(w1, sizeof w1) == 1 &&
+          sg2_keyfile_is_encrypted(w1, sizeof w1 - 1u) == 0,
+          "keyfile magic/length detection");
+    check(w1[0] == 'A' && w1[1] == 'S' && w1[2] == 'K' && w1[3] == 'E' &&
+          w1[4] == 1u, "keyfile magic/version bytes");
+    check(w1[5] == 0x00 && w1[6] == 0x20 && w1[7] == 0x00 && w1[8] == 0x00 &&
+          w1[9] == 1u && w1[13] == 1u, "keyfile header Argon2id fields");
+    check(memcmp(w1 + 17, rnd, SG2_SALT_SIZE) == 0 &&
+          memcmp(w1 + 33, rnd + SG2_SALT_SIZE, 24u) == 0,
+          "keyfile header salt/nonce placement");
+    check(!contains_bytes(w1, sizeof w1, sec->ed_seed, 32u) &&
+          !contains_bytes(w1, sizeof w1, sec->x_secret, 32u) &&
+          !contains_bytes(w1, sizeof w1, sec->mlkem_dk, 64u) &&
+          !contains_bytes(w1, sizeof w1, sec->mldsa_seed, 32u),
+          "keyfile hides secret seed material");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, 1u, 1u, rnd,
+                           err, sizeof err) == 0 &&
+          memcmp(w1, w2, sizeof w1) == 0,
+          "keyfile wrap deterministic for fixed random");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, 1u, 1u, rnd2,
+                           err, sizeof err) == 0 &&
+          memcmp(w1, w2, sizeof w1) != 0 &&
+          memcmp(w1 + 17, w2 + 17, SG2_KEYFILE_RANDOM_SIZE) != 0,
+          "keyfile wrap fresh salt/nonce changes output");
+
+    memset(&out, 0x55, sizeof out);
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1, wrong, wronglen,
+                             err, sizeof err) == -1 &&
+          out.has_mldsa == 0 && out.ed_seed[0] == 0 &&
+          out.mldsa_seed[0] == 0, "keyfile wrong passphrase rejected and zeroed");
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1 - 1u, pass, passlen,
+                             err, sizeof err) == -1, "keyfile short input rejected");
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1 + 1u, pass, passlen,
+                             err, sizeof err) == -1, "keyfile long input rejected");
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1, shortpass, sizeof shortpass - 1u,
+                             err, sizeof err) == -1, "keyfile short passphrase rejected");
+
+    memcpy(tmp, w1, sizeof tmp); tmp[0] ^= 1u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile bad magic rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[4] = 2u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile bad version rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[5] = 0x00; tmp[6] = 0x10; /* 4096 KiB */
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile low m rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[5] = tmp[6] = tmp[7] = tmp[8] = 0xff;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile excessive m rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[9] = 0u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile zero t rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[13] = 0u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile zero p rejected");
+
+    memcpy(tmp, w1, sizeof tmp); tmp[17] ^= 1u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile salt tamper rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[33] ^= 1u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile nonce tamper rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[SG2_KEYFILE_HDR_SIZE] ^= 1u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile ciphertext tamper rejected");
+    memcpy(tmp, w1, sizeof tmp); tmp[sizeof tmp - 1u] ^= 1u;
+    check(sg2_keyfile_unwrap(&out, tmp, sizeof tmp, pass, passlen,
+                             err, sizeof err) == -1, "keyfile tag tamper rejected");
+
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1, pass, passlen,
+                             err, sizeof err) == 0 &&
+          memcmp(&out, sec, sizeof out) == 0, "keyfile unwrap roundtrip");
+    check(sg2_id_public_from_secret(&derived, &out) == 0 &&
+          memcmp(&derived, pub, sizeof derived) == 0,
+          "keyfile unwrapped identity derives same public key");
+
+    v1 = *sec;
+    v1.has_mldsa = 0;
+    memset(v1.mldsa_seed, 0, sizeof v1.mldsa_seed);
+    check(sg2_keyfile_wrap(w2, &v1, pass, passlen, 8192u, 1u, 1u, rnd,
+                           err, sizeof err) == -1, "keyfile rejects v1 identity");
+    check(sg2_keyfile_wrap(w2, sec, shortpass, sizeof shortpass - 1u,
+                           8192u, 1u, 1u, rnd, err, sizeof err) == -1,
+          "keyfile wrap short passphrase rejected");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 4096u, 1u, 1u, rnd,
+                           err, sizeof err) == -1, "keyfile wrap low m rejected");
+    check(sg2_keyfile_wrap(w2, sec, pass, passlen, 8192u, 0u, 1u, rnd,
+                           err, sizeof err) == -1, "keyfile wrap zero t rejected");
+    check(sg2_keyfile_wrap(NULL, sec, pass, passlen, 8192u, 1u, 1u, rnd,
+                           err, sizeof err) == -1 && w2[0] == 0,
+          "keyfile wrap invalid args rejected");
+    check(sg2_keyfile_unwrap(NULL, w1, sizeof w1, pass, passlen,
+                             err, sizeof err) == -1, "keyfile unwrap NULL sec rejected");
+    check(sg2_keyfile_unwrap(&out, w1, sizeof w1, NULL, passlen,
+                             err, sizeof err) == -1, "keyfile unwrap NULL pass rejected");
+}
+
 /* --- identity tests --- */
 static void test_identities(sg2_secret_id *sec_a, sg2_public_id *pub_a,
                             sg2_secret_id *sec_b, sg2_public_id *pub_b) {
@@ -837,6 +964,7 @@ int main(void) {
     memset(&pub_a, 0, sizeof pub_a); memset(&pub_b, 0, sizeof pub_b);
 
     test_identities(&sec_a, &pub_a, &sec_b, &pub_b);
+    test_keyfiles(&sec_a, &pub_a);
     test_seed_mode();
     test_recipient_mode(&sec_a, &pub_a, &sec_b);
 
