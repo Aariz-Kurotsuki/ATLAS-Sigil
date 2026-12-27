@@ -1,9 +1,9 @@
 # ATLAS-Sigil working specification
 
 **Status:** working specification for the legacy v0/v0.1 text format **and**
-the additive v2 "Constellation" envelope (format `0x02`). Version 0.4.0 ships
-from-scratch primitives, the v2 CLI commands and the unchanged legacy CLI/GUI
-flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
+the additive v2 "Constellation" envelope (format `0x02`). Version 0.5.0 ships
+from-scratch primitives, the v2 CLI commands with hybrid Ed25519 + ML-DSA-65
+signatures, and the unchanged legacy CLI/GUI flow. `encrypt`/`decrypt` still emit and read the legacy format; legacy
 `0x00` envelopes remain decryptable. Experimental and unreviewed — not for
 real secrets. The complete v2 cryptographic specification, vector provenance
 and CLI details live in [CRYPTO.md](CRYPTO.md).
@@ -320,7 +320,8 @@ sections 1–5. Full byte-level details and test-vector provenance are in
 
 - **Primitives:** from-scratch SHA-256/512, HMAC, HKDF-SHA512, SHA-3/SHAKE,
   ChaCha20/HChaCha20/Poly1305/XChaCha20-Poly1305, BLAKE2b, Argon2id, X25519,
-  Ed25519 and ML-KEM-768. No external crypto library is linked into the engine.
+  Ed25519, ML-KEM-768 and ML-DSA-65. No external crypto library is linked into
+  the engine.
 - **Header:** 14-byte fixed header: magic `"AS"`, version `0x02`, suite
   `0x01`, mode (`0x01` seed / `0x02` recipient), flags (bit 0 = signed),
   `LE32` chunk size (must be `1048576`), `LE32` reserved (must be `0`).
@@ -346,21 +347,30 @@ sections 1–5. Full byte-level details and test-vector provenance are in
   bytes || `LE32(chunk_index)`. AAD = full header || `LE64(chunk_index)` ||
   final flag. Reordering, duplication, truncation, extension and any tamper
   fail closed.
-- **Optional sender signature (recipient mode only):** 102-byte trailer
-  `"ASG2" || version(1) || alg(1 = Ed25519) || signer_pub(32) || sig(64)`,
-  where `sig` is Ed25519 over
-  `SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes before trailer)`.
-  Opening a signed envelope requires the expected signer public key; unsigned
-  envelopes opened with an expected signer are rejected.
-- **Identities:** `keygen` creates a secret `"ASK1"` bundle (2469 bytes:
-  Ed25519 seed, X25519 secret, ML-KEM-768 decapsulation key) and a public
-  `"ASP1"` bundle (1253 bytes: Ed25519 public key, X25519 public key, ML-KEM
-  encapsulation key). Secret keys are written atomically with mode 0600 and
-  are never printed.
-- **Detached signatures:** `sign` writes a 102-byte `"ASS1"` file
-  (`version(1) || alg(1) || signer_pub(32) || sig(64)`) with the same domain
-  over the message; `verify` checks the embedded key against `--pub` and
-  the signature.
+- **Optional sender signature (recipient mode only):** hybrid Ed25519 +
+  ML-DSA-65 trailer (5363 bytes: `"ASG2" || version(2) || alg(2) ||
+  ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)`) by default;
+  legacy 102-byte Ed25519-only trailers
+  (`"ASG2" || version(1) || alg(1) || ed_pub(32) || sig(64)`) remain readable.
+  Both sign `SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes before trailer)`;
+  ML-DSA-65 uses context `ATLAS-SIGIL-V2-ENVELOPE` with deterministic
+  `rnd = 0`. Opening a signed envelope requires the expected signer: a full v2
+  public identity for hybrid trailers (both embedded keys must match and both
+  signatures must verify), a bare Ed25519 key or full v2 identity for legacy
+  trailers. Unsigned envelopes opened with an expected signer are rejected.
+- **Identities:** `keygen` creates a v2 secret `"ASK2"` bundle (2501 bytes:
+  Ed25519 seed, X25519 secret, ML-KEM-768 decapsulation key, 32-byte ML-DSA-65
+  seed) and a public `"ASP2"` bundle (3205 bytes: Ed25519 public key, X25519
+  public key, ML-KEM encapsulation key, 1952-byte ML-DSA-65 public key).
+  Legacy `"ASK1"` (2469 bytes) and `"ASP1"` (1253 bytes) bundles still
+  decode. Secret keys are written atomically with mode 0600 and are never
+  printed.
+- **Detached signatures:** `sign` writes a 5363-byte hybrid `"ASS1"` file
+  (`version(2) || alg(2) || ed_pub(32) || mldsa_pk(1952) || ed_sig(64) ||
+  mldsa_sig(3309)`, ML-DSA context `ATLAS-SIGIL-V2-DETACHED`) for v2 keys,
+  or a 102-byte Ed25519-only file (`version(1) || alg(1)`) for legacy keys;
+  `verify` accepts both, checks the embedded key(s) against `--pub` (v2
+  public identity required for hybrid), and verifies the signature(s).
 
 ### 6.1 v2 CLI
 

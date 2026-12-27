@@ -170,7 +170,56 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   into the suite. Passing sample vectors is not exhaustive CAVP validation.
 - Time at M11 completion: 2026-12-27 06:20 +06.
 
+## M12 delivered (atlas-sigil, v0.5.0, committed this turn)
+- Identity bundles: new v2 `ASK2` (2501 bytes = v1 + 32-byte ML-DSA-65 seed xi at offset 2469) and
+  `ASP2` (3205 bytes = v1 + 1952-byte ML-DSA-65 pk at offset 1253). Keygen reads 160 CSPRNG bytes
+  (first 128 unchanged v1 order, then xi). Decoders accept exact v1 (ASK1 2469 / ASP1 1253) or v2;
+  v1 decode zeroes ML-DSA fields and sets has_mldsa=0. Encoders emit v2 iff has_mldsa==1, else v1;
+  invalid has_mldsa rejected. Public key derived from seed via ML-DSA.KeyGen_internal at sign time;
+  ML-DSA secret key wiped after use.
+- Signature layouts: `SG2_SIG_OFF_VERSION=4`, `ALG=5`, `ED_PUB=6`, `PQ_PUB=38`, `ED_SIG=1990`,
+  `PQ_SIG=2054`; legacy trailer/detached 102 bytes (`version 1`, `alg 1`), hybrid 5363 bytes
+  (`version 2`, `alg 2`). Envelope trailer magic `ASG2`, detached magic `ASS1` unchanged. Both
+  sign digest SHA-512("ATLAS-SIGIL-V2-SIGN" || data); Ed25519 signs digest directly; ML-DSA-65
+  external interface, deterministic rnd=0, context `ATLAS-SIGIL-V2-ENVELOPE` or
+  `ATLAS-SIGIL-V2-DETACHED`.
+- Library API: `sg2_options` adds `sign_mldsa_seed` (seal; hybrid iff both sign seeds set, ML-DSA
+  seed alone rejected) and `expected_hybrid_signer` (open; required for hybrid trailers, must
+  has_mldsa=1; if both expected signer fields set their ed_pub must match). Legacy Ed25519-only
+  signing keys still write v1 trailers; open accepts v1 and v2 trailers, rejects unsigned with any
+  expected signer, requires v2 identity for hybrid, constant-time compares embedded Ed25519 and
+  ML-DSA-65 keys. Verification evaluates both signatures without short-circuit.
+- CLI: `keygen` writes v2 hybrid identities; `seal --sign-key` and `sign` produce hybrid outputs
+  for v2 keys (legacy v1 keys produce Ed25519-only outputs with a stderr note); `open` and
+  `verify` accept old and new formats; hybrid `verify` requires v2 public identity; help text
+  updated. `bench` now times ML-DSA-65 keygen/sign/verify. VERSION 0.4.0 -> 0.5.0.
+- Tests: `tests/test_sigil2.c` 197 checks (up from 150) — identity v1/v2 codec and error cases,
+  hybrid and legacy trailer round-trips, per-region tampering, expected-signer mismatches
+  (Ed25519/ML-DSA-65/inconsistent/legacy-identity), legacy open with both signer forms, seed
+  validation. `tests/test_sigil2_fuzz.c` 312 checks (40 hybrid-signed recipient iterations + 8 seed).
+  `tests/test_v2_cli.sh` updated for 2501/3205 key sizes, ASK2/ASP2 magic, 6539-byte hybrid signed
+  envelope, full trailer tamper offsets, 5363-byte detached signature, plus a legacy v1 section
+  (derived ASK1/ASP1 fixtures, Ed25519-only 102-byte signatures/1278-byte envelope, legacy verify
+  with v1 and v2 public keys, hybrid rejection with v1 identity). test_sigil.sh / test_gui.sh
+  version strings updated.
+- Verification (2026-12-27 ~06:21-06:29 +06): `make clean && make` warning-free; `make test` ALL
+  PASS (mldsa65 67 incl. 17 ACVP; sigil2 197/197; fuzz 312/312; CLI, legacy, v2 CLI and GUI
+  argument tests pass); `make sanitize` ALL PASS (ASan+UBSan+LSan; GUI skipped as before);
+  release binary rebuilt afterwards. `bench` (v0.5.0, this machine): ML-DSA-65 keygen 0.944 ms,
+  sign 1.653 ms, verify 0.905 ms; ML-KEM keygen 0.358 / encaps 0.373 / decaps 0.450 ms; X25519
+  0.238 ms; Ed25519 keygen 0.426 / sign 0.886 / verify 0.984 ms; XChaCha20-Poly1305 138.9 MiB/s;
+  SHA-256 93.1 MiB/s; SHA3-256 30.1 MiB/s; Argon2id default 794.9 ms.
+- Docs updated: `docs/CRYPTO.md` (sections 1-2, 3, 4, 5.5-5.8, 6-8), `README.md`, `docs/SPEC.md`
+  (section 6), `docs/ROADMAP.md` (M12 DONE).
+- Honest status: hybrid signature composition and ML-DSA-65 implementation are not audited; hybrid
+  uses deterministic rnd=0 (not hedged); v2 identities are seed-based; sample ACVP vectors are not
+  exhaustive CAVP validation. Legacy v1 formats remain readable but legacy keys only produce
+  Ed25519-only signatures.
+- Time at M12 completion: 2026-12-27 06:29 +06.
+
 ## Next exact step
-M12: wire hybrid Ed25519 + ML-DSA-65 signatures into the suite additively — design new identity
-version / detached signature algorithm id / envelope trailer version-or-alg while keeping v1 files
-(ASK1/ASP1, ASS1, ASG2 alg 1) readable; update tests/docs; keep NIGHT_DONE absent; never push.
+M12 is complete and committed. Candidate next additive improvements (pick by value/risk):
+(1) hedged ML-DSA-65 signing option in the v2 format/CLI (currently deterministic rnd=0) —
+needs new format/flag and CSPRNG wiring; (2) multi-signer / key-rotation or signature-suite
+versioning; (3) audit-style constant-time review notes for the new hybrid compare path; (4) write
+the NIGHT_REPORT.md update for M11–M12 when the shift ends. Keep NIGHT_DONE absent; never push.

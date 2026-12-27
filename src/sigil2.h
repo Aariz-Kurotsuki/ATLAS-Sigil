@@ -17,12 +17,18 @@
  * multiple of 1 MiB get an extra empty final record).  Any reordering,
  * truncation, extension or header edit fails closed.
  *
- * Optional sender authentication (recipient mode only): a 102-byte trailer
- *   "ASG2" || version(1) || alg(1=Ed25519) || signer_pub(32) || sig(64)
- * where sig is Ed25519 over SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes
- * before trailer).  Opening a signed envelope requires expected_signer (the
- * embedded public key is self-asserted and is not trusted on its own).  Nothing
- * is released until every chunk and the signature verifies.
+ * Optional sender authentication (recipient mode only).  Two trailers exist:
+ *   legacy Ed25519-only (102 bytes):
+ *     "ASG2" || version(1) || alg(1) || ed_pub(32) || ed_sig(64)
+ *   hybrid Ed25519 + ML-DSA-65 (5363 bytes, written by default):
+ *     "ASG2" || version(2) || alg(2) || ed_pub(32) || mldsa_pk(1952) ||
+ *     ed_sig(64) || mldsa_sig(3309)
+ * Both sign the same digest SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope bytes
+ * before trailer): Ed25519 directly, ML-DSA-65 with the domain-separation
+ * context SG2_SIG_CTX_ENVELOPE.  Opening a signed envelope requires the
+ * expected signer (the embedded keys are self-asserted): a 32-byte Ed25519 key
+ * accepts legacy trailers, a full public identity is required for hybrid
+ * trailers.  Nothing is released until every chunk and the signature verifies.
  *
  * This header does not touch the legacy v0/v0.1 format (engine.h). */
 #ifndef SG_SIGIL2_H
@@ -32,6 +38,7 @@
 #include <stdint.h>
 
 #include "curve25519.h"
+#include "mldsa.h"
 #include "mlkem.h"
 
 #define SG2_VERSION 0x02u
@@ -52,20 +59,40 @@
 #define SG2_SIG_MAGIC1 'S'
 #define SG2_SIG_MAGIC2 'G'
 #define SG2_SIG_MAGIC3 '2'
-#define SG2_SIG_TRAILER_SIZE (4u + 1u + 1u + 32u + 64u) /* 102 */
+#define SG2_SIG_TRAILER_V1_SIZE (4u + 1u + 1u + 32u + 64u) /* 102 */
+#define SG2_SIG_TRAILER_SIZE (4u + 1u + 1u + 32u + SG_MLDSA65_PK_BYTES + 64u + \
+                              SG_MLDSA65_SIG_BYTES) /* 5363 */
 #define SG2_SIG_ALG_ED25519 0x01u
+#define SG2_SIG_ALG_HYBRID 0x02u
 
-/* Signature domain prefix: Ed25519 signs SHA-512(SG2_SIG_DOMAIN || data). */
+/* Generic signature envelope offsets (shared by trailer and detached file). */
+#define SG2_SIG_OFF_VERSION 4u
+#define SG2_SIG_OFF_ALG 5u
+#define SG2_SIG_OFF_ED_PUB 6u
+#define SG2_SIG_OFF_V1_SIG (SG2_SIG_OFF_ED_PUB + 32u) /* 38, legacy Ed25519 sig */
+#define SG2_SIG_OFF_PQ_PUB (SG2_SIG_OFF_ED_PUB + 32u) /* 38, hybrid ML-DSA-65 pk */
+#define SG2_SIG_OFF_ED_SIG (SG2_SIG_OFF_PQ_PUB + SG_MLDSA65_PK_BYTES) /* 1990 */
+#define SG2_SIG_OFF_PQ_SIG (SG2_SIG_OFF_ED_SIG + 64u) /* 2054 */
+
+/* Signature domain prefix: both algorithms sign
+ * digest = SHA-512(SG2_SIG_DOMAIN || data); Ed25519 signs the digest directly
+ * and ML-DSA-65 signs it with a usage-specific context. */
 #define SG2_SIG_DOMAIN "ATLAS-SIGIL-V2-SIGN"
+#define SG2_SIG_CTX_DETACHED "ATLAS-SIGIL-V2-DETACHED"
+#define SG2_SIG_CTX_ENVELOPE "ATLAS-SIGIL-V2-ENVELOPE"
 
 /* Detached signature file written by the CLI and verified by "verify":
- * "ASS1" || version(1) || alg(1 = Ed25519) || signer_pub(32) || sig(64).
- * sig is Ed25519 over SHA-512(SG2_SIG_DOMAIN || message). */
+ *   legacy: "ASS1" || version(1) || alg(1 = Ed25519) || ed_pub(32) || ed_sig(64)
+ *   hybrid: "ASS1" || version(2) || alg(2 = Ed25519 + ML-DSA-65) ||
+ *           ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)
+ * Both cover SHA-512(SG2_SIG_DOMAIN || message). */
 #define SG2_DETACHED_SIG_MAGIC0 'A'
 #define SG2_DETACHED_SIG_MAGIC1 'S'
 #define SG2_DETACHED_SIG_MAGIC2 'S'
 #define SG2_DETACHED_SIG_MAGIC3 '1'
-#define SG2_DETACHED_SIG_SIZE (4u + 1u + 1u + 32u + 64u) /* 102 */
+#define SG2_DETACHED_SIG_V1_SIZE (4u + 1u + 1u + 32u + 64u) /* 102 */
+#define SG2_DETACHED_SIG_SIZE (4u + 1u + 1u + 32u + SG_MLDSA65_PK_BYTES + 64u + \
+                               SG_MLDSA65_SIG_BYTES) /* 5363 */
 
 /* Passphrase rules for NEW v2 envelopes (legacy 8-32 alphabet seeds untouched). */
 #define SG2_PASSPHRASE_MIN 16u
@@ -80,21 +107,31 @@
 #define SG2_ARGON_P_DEFAULT 1u
 #define SG2_ARGON_P_MAX 16u
 
-/* Recipient identity bundle sizes (serialized, little-endian plain fields). */
-#define SG2_ID_SECRET_SIZE (4u + 1u + 32u + 32u + SG_MLKEM768_DK_BYTES) /* 2469 */
-#define SG2_ID_PUBLIC_SIZE (4u + 1u + 32u + 32u + SG_MLKEM768_EK_BYTES) /* 1253 */
-#define SG2_ID_RANDOM_SIZE 128u /* ed seed(32) x secret(32) mlkem d(32) mlkem z(32) */
+/* Recipient identity bundles (little-endian plain fields).
+ * Version 1 (legacy): "ASK1"/"ASP1", version 1, Ed25519 + X25519 + ML-KEM-768.
+ * Version 2 (current): "ASK2"/"ASP2", version 2, version 1 fields plus a
+ * 32-byte ML-DSA-65 seed (secret) / 1952-byte ML-DSA-65 public key (public). */
+#define SG2_ID_SECRET_V1_SIZE (4u + 1u + 32u + 32u + SG_MLKEM768_DK_BYTES) /* 2469 */
+#define SG2_ID_PUBLIC_V1_SIZE (4u + 1u + 32u + 32u + SG_MLKEM768_EK_BYTES) /* 1253 */
+#define SG2_ID_SECRET_SIZE (SG2_ID_SECRET_V1_SIZE + SG_MLDSA65_SEED_BYTES) /* 2501 */
+#define SG2_ID_PUBLIC_SIZE (SG2_ID_PUBLIC_V1_SIZE + SG_MLDSA65_PK_BYTES) /* 3205 */
+#define SG2_ID_RANDOM_SIZE (128u + SG_MLDSA65_SEED_BYTES) /* 160:
+    ed seed(32) || x secret(32) || ML-KEM d(32) || ML-KEM z(32) || ML-DSA xi(32) */
 
 typedef struct {
     uint8_t ed_seed[32];                    /* Ed25519 signing seed */
     uint8_t x_secret[32];                   /* X25519 secret */
     uint8_t mlkem_dk[SG_MLKEM768_DK_BYTES]; /* ML-KEM-768 decapsulation key */
+    uint8_t mldsa_seed[SG_MLDSA65_SEED_BYTES]; /* ML-DSA-65 keygen seed */
+    int has_mldsa;                          /* 1 for version 2 identities */
 } sg2_secret_id;
 
 typedef struct {
     uint8_t ed_pub[32];                        /* Ed25519 public key */
     uint8_t x_pub[32];                         /* X25519 public key */
     uint8_t mlkem_ek[SG_MLKEM768_EK_BYTES];    /* ML-KEM-768 encapsulation key */
+    uint8_t mldsa_pk[SG_MLDSA65_PK_BYTES];     /* ML-DSA-65 public key */
+    int has_mldsa;                             /* 1 for version 2 identities */
 } sg2_public_id;
 
 typedef struct {
@@ -110,22 +147,34 @@ typedef struct {
     const sg2_secret_id *recipient_sk;  /* open */
     /* optional signatures (recipient mode only) */
     const uint8_t *sign_seed;           /* seal: 32-byte Ed25519 seed, or NULL */
-    const uint8_t *expected_signer;     /* open: 32-byte Ed25519 pk, or NULL */
+    const uint8_t *sign_mldsa_seed;     /* seal: 32-byte ML-DSA-65 seed -> hybrid
+                                           trailer; requires sign_seed.  NULL
+                                           with sign_seed set = legacy Ed25519. */
+    const uint8_t *expected_signer;     /* open: 32-byte Ed25519 pk, or NULL.
+                                           Required for any signed envelope. */
+    const sg2_public_id *expected_hybrid_signer; /* open: full expected public
+                                           identity; required for hybrid
+                                           trailers (must have has_mldsa=1). */
 } sg2_options;
 
 /* Fill an options struct with mode = SG2_MODE_SEED and default Argon2 params. */
 void sg2_options_init(sg2_options *opt);
 
-/* Generate a recipient identity.  random must be 128 CSPRNG bytes
- * (ed25519 seed || x25519 secret || ML-KEM d || ML-KEM z).  Returns 0 or -1. */
+/* Generate a version 2 identity (hybrid signatures + recipient keys).
+ * random must be 160 CSPRNG bytes (ed25519 seed || x25519 secret ||
+ * ML-KEM d || ML-KEM z || ML-DSA-65 seed xi).  Returns 0 or -1. */
 int sg2_id_generate(sg2_secret_id *sec, sg2_public_id *pub,
                     const uint8_t random[SG2_ID_RANDOM_SIZE]);
 
 /* Recompute the public identity from the secret identity. */
 int sg2_id_public_from_secret(sg2_public_id *pub, const sg2_secret_id *sec);
 
-/* Serialize/parse identity bundles ("ASK1"/"ASP1", version 1).  Decoders
- * require the exact length and reject wrong magic/version.  Returns 0 or -1. */
+/* Serialize/parse identity bundles.  Encoders write version 2
+ * ("ASK2"/"ASP2") when has_mldsa is set, otherwise legacy version 1
+ * ("ASK1"/"ASP1"); the returned size is the corresponding *_SIZE or *_V1_SIZE.
+ * Decoders accept either version by exact length + magic/version match and
+ * reject anything else.  Legacy decode zeroes the ML-DSA fields and sets
+ * has_mldsa=0.  Returns 0 or -1 (decode), encoded length or 0 (encode). */
 size_t sg2_secret_id_encode(uint8_t out[SG2_ID_SECRET_SIZE], const sg2_secret_id *sec);
 int sg2_secret_id_decode(sg2_secret_id *sec, const uint8_t *in, size_t len);
 size_t sg2_public_id_encode(uint8_t out[SG2_ID_PUBLIC_SIZE], const sg2_public_id *pub);

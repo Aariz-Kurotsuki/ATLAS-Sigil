@@ -129,9 +129,69 @@ static void test_identities(sg2_secret_id *sec_a, sg2_public_id *pub_a,
     check(sg2_public_id_encode(buf, pub_a) == SG2_ID_PUBLIC_SIZE, "public encode size");
     check(sg2_public_id_decode(&decoded_pub, buf, SG2_ID_PUBLIC_SIZE) == 0 &&
           memcmp(&decoded_pub, pub_a, sizeof decoded_pub) == 0, "public encode/decode roundtrip");
-    buf[4] = 2;
+    buf[4] = 3;
     check(sg2_public_id_decode(&decoded_pub, buf, SG2_ID_PUBLIC_SIZE) == -1, "public bad version");
     check(sg2_public_id_decode(&decoded_pub, NULL, SG2_ID_PUBLIC_SIZE) == -1, "public NULL rejected");
+
+    /* legacy v1 identity compatibility: force has_mldsa=0 */
+    {
+        sg2_secret_id sec_v1 = *sec_a, dec_sec;
+        sg2_public_id pub_v1 = *pub_a, dec_pub, derived_v1;
+        sec_v1.has_mldsa = 0;
+        memset(sec_v1.mldsa_seed, 0, sizeof sec_v1.mldsa_seed);
+        pub_v1.has_mldsa = 0;
+        memset(pub_v1.mldsa_pk, 0, sizeof pub_v1.mldsa_pk);
+        check(sg2_secret_id_encode(buf, &sec_v1) == SG2_ID_SECRET_V1_SIZE, "legacy secret encode size");
+        check(buf[0] == 'A' && buf[1] == 'S' && buf[2] == 'K' && buf[3] == '1' &&
+              buf[4] == 1u, "legacy secret magic/version");
+        memset(&dec_sec, 0x55, sizeof dec_sec);
+        check(sg2_secret_id_decode(&dec_sec, buf, SG2_ID_SECRET_V1_SIZE) == 0 &&
+              dec_sec.has_mldsa == 0 &&
+              memcmp(dec_sec.ed_seed, sec_a->ed_seed, 32) == 0 &&
+              memcmp(dec_sec.x_secret, sec_a->x_secret, 32) == 0 &&
+              memcmp(dec_sec.mlkem_dk, sec_a->mlkem_dk, SG_MLKEM768_DK_BYTES) == 0 &&
+              dec_sec.mldsa_seed[0] == 0 && dec_sec.mldsa_seed[31] == 0,
+              "legacy secret decode fields");
+        check(sg2_secret_id_decode(&dec_sec, buf, SG2_ID_SECRET_SIZE) == -1,
+              "legacy secret at v2 length rejected");
+        check(sg2_public_id_encode(buf, &pub_v1) == SG2_ID_PUBLIC_V1_SIZE, "legacy public encode size");
+        check(buf[0] == 'A' && buf[1] == 'S' && buf[2] == 'P' && buf[3] == '1' &&
+              buf[4] == 1u, "legacy public magic/version");
+        memset(&dec_pub, 0x55, sizeof dec_pub);
+        check(sg2_public_id_decode(&dec_pub, buf, SG2_ID_PUBLIC_V1_SIZE) == 0 &&
+              dec_pub.has_mldsa == 0 &&
+              memcmp(dec_pub.ed_pub, pub_a->ed_pub, 32) == 0 &&
+              memcmp(dec_pub.x_pub, pub_a->x_pub, 32) == 0 &&
+              memcmp(dec_pub.mlkem_ek, pub_a->mlkem_ek, SG_MLKEM768_EK_BYTES) == 0 &&
+              dec_pub.mldsa_pk[0] == 0 && dec_pub.mldsa_pk[SG_MLDSA65_PK_BYTES - 1] == 0,
+              "legacy public decode fields");
+        check(sg2_public_id_decode(&dec_pub, buf, SG2_ID_PUBLIC_SIZE) == -1,
+              "legacy public at v2 length rejected");
+        check(sg2_id_public_from_secret(&derived_v1, &sec_v1) == 0 &&
+              derived_v1.has_mldsa == 0 &&
+              memcmp(derived_v1.ed_pub, pub_a->ed_pub, 32) == 0 &&
+              memcmp(derived_v1.x_pub, pub_a->x_pub, 32) == 0 &&
+              memcmp(derived_v1.mlkem_ek, pub_a->mlkem_ek, SG_MLKEM768_EK_BYTES) == 0 &&
+              derived_v1.mldsa_pk[0] == 0, "public derived from legacy secret");
+        sec_v1.has_mldsa = 2;
+        check(sg2_secret_id_encode(buf, &sec_v1) == 0, "secret encode invalid has_mldsa");
+        pub_v1.has_mldsa = 2;
+        check(sg2_public_id_encode(buf, &pub_v1) == 0, "public encode invalid has_mldsa");
+        /* v2 buffer with wrong version / magic rejected */
+        {
+            sg2_public_id fresh = *pub_a;
+            check(sg2_public_id_encode(buf, &fresh) == SG2_ID_PUBLIC_SIZE, "v2 public re-encode");
+            buf[4] = 1u;
+            check(sg2_public_id_decode(&dec_pub, buf, SG2_ID_PUBLIC_SIZE) == -1,
+                  "v2 public wrong version rejected");
+            buf[4] = 2u; buf[3] = '1';
+            check(sg2_public_id_decode(&dec_pub, buf, SG2_ID_PUBLIC_SIZE) == -1,
+                  "v2 public wrong magic rejected");
+            buf[3] = 'P'; buf[4] = 1u;
+            check(sg2_public_id_decode(&dec_pub, buf, SG2_ID_PUBLIC_V1_SIZE) == -1,
+                  "v2 public at v1 length rejected");
+        }
+    }
 }
 
 /* --- seed mode tests --- */
@@ -390,7 +450,12 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
         0x51,0x52,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x5b,0x5c,0x5d,0x5e,0x5f,0x60,
         0x61,0x62,0x63,0x64,0x65,0x66,0x67,0x68,0x69,0x6a,0x6b,0x6c,0x6d,0x6e,0x6f,0x70
     };
-    uint8_t signer_pub[32], other_pub[32];
+    static const uint8_t pq_seed[32] = {
+        0x71,0x72,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x7a,0x7b,0x7c,0x7d,0x7e,0x7f,0x80,
+        0x81,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,0x90
+    };
+    uint8_t signer_pub[32], other_pub[32], signer_sk[SG_MLDSA65_SK_BYTES];
+    sg2_public_id signer_id, other_id;
     sg2_options opt, oopt;
     uint8_t *ct = NULL, *pt = NULL, *ct2 = NULL;
     size_t ctlen = 0, ptlen = 0, ct2len = 0;
@@ -400,16 +465,29 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
 
     sg_ed25519_public_key(signer_pub, sign_seed);
     memset(other_pub, 0xAA, sizeof other_pub);
+    memset(&signer_id, 0, sizeof signer_id);
+    signer_id.has_mldsa = 1;
+    memcpy(signer_id.ed_pub, signer_pub, 32);
+    if (sg_mldsa65_keygen(signer_id.mldsa_pk, signer_sk, pq_seed) != 0) {
+        check(0, "signer ML-DSA keygen");
+        return;
+    }
+    memset(signer_sk, 0, sizeof signer_sk);
+    other_id = signer_id;
+    memcpy(other_id.ed_pub, other_pub, 32);
 
     sg2_options_init(&opt);
     opt.mode = SG2_MODE_RECIPIENT;
     opt.recipient = pub_a;
     opt.sign_seed = sign_seed;
+    opt.sign_mldsa_seed = pq_seed;
     oopt = opt;
     oopt.recipient = NULL;
     oopt.recipient_sk = sec_a;
     oopt.sign_seed = NULL;
+    oopt.sign_mldsa_seed = NULL;
     oopt.expected_signer = signer_pub;
+    oopt.expected_hybrid_signer = &signer_id;
 
     /* signed + unsigned roundtrips across sizes */
     for (k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
@@ -427,7 +505,9 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
 
         /* unsigned */
         opt.sign_seed = NULL;
+        opt.sign_mldsa_seed = NULL;
         oopt.expected_signer = NULL;
+        oopt.expected_hybrid_signer = NULL;
         snprintf(name, sizeof name, "recipient unsigned roundtrip size %zu", n);
         check(seal_buf(data, n, &opt, rnd, 64, &ct, &ctlen, err, sizeof err) == 0, name);
         check(ct[4] == SG2_MODE_RECIPIENT && ct[5] == 0, "recipient unsigned header");
@@ -435,7 +515,9 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
               ptlen == n && (n == 0 || memcmp(pt, data, n) == 0), name);
         free(ct); ct = NULL; free(pt); pt = NULL;
         opt.sign_seed = sign_seed;
+        opt.sign_mldsa_seed = pq_seed;
         oopt.expected_signer = signer_pub;
+        oopt.expected_hybrid_signer = &signer_id;
         free(data);
     }
 
@@ -446,22 +528,55 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
         check(seal_buf((const uint8_t *)msg, sizeof msg - 1, &opt, rnd, 64,
                        &ct, &ctlen, err, sizeof err) == 0, "signed base seal");
         sig_off = ctlen - SG2_SIG_TRAILER_SIZE;
-        check(ctlen > SG2_RECIPIENT_HDR_SIZE + 4 + 16 + SG2_SIG_TRAILER_SIZE, "signed envelope size");
+        check(ctlen == SG2_RECIPIENT_HDR_SIZE + 4 + (sizeof msg - 1) + 16 +
+               SG2_SIG_TRAILER_SIZE, "hybrid signed envelope size");
         check(ct[sig_off] == 'A' && ct[sig_off + 1] == 'S' && ct[sig_off + 2] == 'G' &&
-              ct[sig_off + 3] == '2' && ct[sig_off + 4] == 1 && ct[sig_off + 5] == 1, "trailer fields");
-        check(memcmp(ct + sig_off + 6, signer_pub, 32) == 0, "trailer signer pub");
+              ct[sig_off + 3] == '2' && ct[sig_off + 4] == 2 &&
+              ct[sig_off + 5] == SG2_SIG_ALG_HYBRID, "hybrid trailer fields");
+        check(memcmp(ct + sig_off + SG2_SIG_OFF_ED_PUB, signer_pub, 32) == 0,
+              "hybrid trailer Ed25519 pub");
+        check(memcmp(ct + sig_off + SG2_SIG_OFF_PQ_PUB, signer_id.mldsa_pk,
+                     SG_MLDSA65_PK_BYTES) == 0, "hybrid trailer ML-DSA-65 pub");
 
         /* wrong recipient */
         {
             sg2_options bad = oopt; bad.recipient_sk = sec_b;
             check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "wrong recipient rejected");
         }
-        /* expected signer mismatch / missing / unsigned with expected signer */
+        /* expected signer checks */
         {
-            sg2_options bad = oopt; bad.expected_signer = other_pub;
-            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "expected signer mismatch rejected");
+            sg2_options bad;
             bad = oopt; bad.expected_signer = NULL;
-            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "signed without expected signer rejected");
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == 0 &&
+                  ptlen == sizeof msg - 1 && memcmp(pt, msg, ptlen) == 0,
+                  "hybrid open with only expected full identity");
+            free(pt); pt = NULL;
+            bad = oopt; bad.expected_signer = other_pub;
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
+                  "expected Ed25519 signer mismatch rejected");
+            bad = oopt; bad.expected_hybrid_signer = &other_id;
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
+                  "expected hybrid identity mismatch rejected");
+            {
+                sg2_public_id pqbad = signer_id;
+                pqbad.mldsa_pk[0] ^= 0x01;
+                bad = oopt; bad.expected_hybrid_signer = &pqbad;
+                check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
+                      "expected ML-DSA-65 pk mismatch rejected");
+            }
+            {
+                sg2_public_id v1_expected = signer_id;
+                v1_expected.has_mldsa = 0;
+                bad = oopt; bad.expected_hybrid_signer = &v1_expected;
+                check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
+                      "hybrid open with legacy expected identity rejected");
+            }
+            bad = oopt; bad.expected_signer = other_pub;
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
+                  "inconsistent expected signers rejected");
+            bad = oopt; bad.expected_signer = NULL; bad.expected_hybrid_signer = NULL;
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1,
+                  "signed without expected signer rejected");
         }
         /* header/epk/ct_kem tamper */
         {
@@ -490,7 +605,13 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
         }
         /* signature trailer tampering */
         {
-            static const size_t toffs[] = { 0, 4, 5, 6, 37, 38, 101 };
+            static const size_t toffs[] = {
+                0, 3, 4, 5, 6, 37, 38,
+                SG2_SIG_OFF_PQ_PUB + SG_MLDSA65_PK_BYTES - 1,
+                SG2_SIG_OFF_ED_SIG, SG2_SIG_OFF_ED_SIG + 63,
+                SG2_SIG_OFF_PQ_SIG, SG2_SIG_OFF_PQ_SIG + SG_MLDSA65_SIG_BYTES - 1,
+                SG2_SIG_TRAILER_SIZE - 1
+            };
             size_t j;
             for (j = 0; j < sizeof toffs / sizeof toffs[0]; j++) {
                 uint8_t *bad = malloc(ctlen);
@@ -516,10 +637,13 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
     /* unsigned envelope + expected_signer => rejected */
     {
         opt.sign_seed = NULL;
+        opt.sign_mldsa_seed = NULL;
         check(seal_buf((const uint8_t *)"x", 1, &opt, rnd, 64, &ct, &ctlen, err, sizeof err) == 0, "unsigned base seal");
         {
             sg2_options bad = oopt; bad.expected_signer = signer_pub;
             check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "unsigned with expected signer rejected");
+            bad = oopt; bad.expected_signer = NULL;
+            check(open_buf(ct, ctlen, &bad, &pt, &ptlen, err, sizeof err) == -1, "unsigned with expected hybrid identity rejected");
         }
         /* tampering flags byte to claim signed -> parse/trailing failure */
         {
@@ -537,6 +661,7 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
         badpub.mlkem_ek[0] = 0xff;
         badpub.mlkem_ek[1] = (uint8_t)((badpub.mlkem_ek[1] & 0xf0) | 0x0f);
         opt.sign_seed = NULL;
+        opt.sign_mldsa_seed = NULL;
         opt.recipient = &badpub;
         check(seal_buf((const uint8_t *)"x", 1, &opt, rnd, 64, &ct2, &ct2len, err, sizeof err) == -1,
               "non-canonical ML-KEM ek rejected at seal");
@@ -561,6 +686,81 @@ static void test_recipient_mode(const sg2_secret_id *sec_a, const sg2_public_id 
         bad.sign_seed = sign_seed;
         check(seal_buf((const uint8_t *)"x", 1, &bad, rnd, 16, &ct2, &ct2len, err, sizeof err) == -1,
               "signing in seed mode rejected");
+        bad.sign_seed = NULL; bad.sign_mldsa_seed = pq_seed;
+        check(seal_buf((const uint8_t *)"x", 1, &bad, rnd, 16, &ct2, &ct2len, err, sizeof err) == -1,
+              "hybrid signing in seed mode rejected");
+    }
+    /* Signer seed validation and legacy Ed25519-only trailer compatibility. */
+    {
+        static const char msg[] = "legacy Ed25519 trailer payload";
+        sg2_options lopt, lopen, bad;
+        uint8_t *lct = NULL, *lpt = NULL;
+        size_t lctlen = 0, lptlen = 0, sig_off2, j;
+        static const size_t loffs[] = { 0, 3, 4, 5, 6, 37, 38, 101 };
+
+        /* ML-DSA seed without Ed25519 seed is rejected */
+        bad = opt;
+        bad.sign_seed = NULL;
+        bad.sign_mldsa_seed = pq_seed;
+        check(seal_buf((const uint8_t *)"x", 1, &bad, rnd, 64,
+                       &ct2, &ct2len, err, sizeof err) == -1,
+              "hybrid seed without Ed25519 seed rejected");
+
+        /* Ed25519-only signing key writes the 102-byte legacy trailer */
+        lopt = opt;
+        lopt.sign_seed = sign_seed;
+        lopt.sign_mldsa_seed = NULL;
+        lopen = oopt;
+        lopen.expected_signer = signer_pub;
+        lopen.expected_hybrid_signer = NULL;
+        check(seal_buf((const uint8_t *)msg, sizeof msg - 1, &lopt, rnd, 64,
+                       &lct, &lctlen, err, sizeof err) == 0, "legacy signed seal");
+        sig_off2 = lctlen - SG2_SIG_TRAILER_V1_SIZE;
+        check(lctlen == SG2_RECIPIENT_HDR_SIZE + 4 + (sizeof msg - 1) + 16 +
+               SG2_SIG_TRAILER_V1_SIZE, "legacy signed envelope size");
+        check(lct[sig_off2] == 'A' && lct[sig_off2 + 1] == 'S' &&
+              lct[sig_off2 + 2] == 'G' && lct[sig_off2 + 3] == '2' &&
+              lct[sig_off2 + 4] == 1u && lct[sig_off2 + 5] == 1u, "legacy trailer fields");
+        check(memcmp(lct + sig_off2 + SG2_SIG_OFF_ED_PUB, signer_pub, 32) == 0,
+              "legacy trailer signer pub");
+        check(open_buf(lct, lctlen, &lopen, &lpt, &lptlen, err, sizeof err) == 0 &&
+              lptlen == sizeof msg - 1 && memcmp(lpt, msg, lptlen) == 0,
+              "legacy trailer open with Ed25519 expected signer");
+        free(lpt); lpt = NULL;
+        {
+            sg2_options onlyhyb = oopt;
+            onlyhyb.expected_signer = NULL;
+            onlyhyb.expected_hybrid_signer = &signer_id;
+            check(open_buf(lct, lctlen, &onlyhyb, &lpt, &lptlen, err, sizeof err) == 0 &&
+                  lptlen == sizeof msg - 1 && memcmp(lpt, msg, lptlen) == 0,
+                  "legacy trailer open with v2 public identity");
+            free(lpt); lpt = NULL;
+        }
+        bad = lopen; bad.expected_signer = other_pub;
+        check(open_buf(lct, lctlen, &bad, &lpt, &lptlen, err, sizeof err) == -1,
+              "legacy trailer wrong expected signer rejected");
+        bad = lopen;
+        {
+            sg2_public_id wrongid = signer_id;
+            memcpy(wrongid.ed_pub, other_pub, 32);
+            bad.expected_signer = NULL; bad.expected_hybrid_signer = &wrongid;
+            check(open_buf(lct, lctlen, &bad, &lpt, &lptlen, err, sizeof err) == -1,
+                  "legacy trailer wrong v2 expected identity rejected");
+        }
+        for (j = 0; j < sizeof loffs / sizeof loffs[0]; j++) {
+            uint8_t *tbad = malloc(lctlen);
+            char name[96];
+            if (!tbad) { check(0, "malloc"); break; }
+            memcpy(tbad, lct, lctlen);
+            tbad[sig_off2 + loffs[j]] ^= 0x01;
+            snprintf(name, sizeof name, "legacy trailer tamper at +%zu rejected", loffs[j]);
+            check(open_buf(tbad, lctlen, &lopen, &lpt, &lptlen, err, sizeof err) == -1, name);
+            free(lpt); lpt = NULL;
+            free(tbad);
+        }
+        check(open_buf(lct, lctlen - 1, &lopen, &lpt, &lptlen, err, sizeof err) == -1,
+              "legacy trailer truncated rejected");
+        free(lct);
     }
     /* NULL args */
     {

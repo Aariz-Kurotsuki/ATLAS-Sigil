@@ -8,12 +8,12 @@ It ships as two front ends over the same C99 engine:
 
 - **ATLAS-Sigil CLI** (`atlas-sigil`) — legacy text encryption/decryption
   plus the v2 "Constellation" envelope: hybrid X25519 + ML-KEM-768 recipient
-  encryption, Argon2id passphrase mode, Ed25519 signatures, hashing and
-  benchmarks.
+  encryption, Argon2id passphrase mode, hybrid Ed25519 + ML-DSA-65 signatures,
+  hashing and benchmarks.
 - **ATLAS-Sigil GUI** (`atlas-sigil-gui`) — a native GTK3 desktop app for
   the legacy v0.1 text format (unchanged in v0.4).
 
-> **Stage: v0.4 experimental (unreviewed, not audited).** The v2 envelope is
+> **Stage: v0.5 experimental (unreviewed, not audited).** The v2 envelope is
 > implemented end-to-end from standard primitives written from scratch and
 > checked against published vectors, but the composition itself has no external
 > review. Legacy v0.1 seeds are short and use a fast custom KDF; v0.1 remains
@@ -29,7 +29,7 @@ scratch. The engine and CLI need only C99, libc and POSIX; the optional desktop
 front end uses the native GTK3 already present on the ATLAS desktop — no
 Electron, WebEngine, OpenSSL or bundled runtime.
 
-## What is in v0.4
+## What is in v0.5
 
 Implemented from scratch in `src/`, with tests in `tests/`:
 
@@ -42,8 +42,8 @@ Implemented from scratch in `src/`, with tests in `tests/`:
 | Argon2d/i/id | `argon2.c` | 22 |
 | X25519, Ed25519 | `curve25519.c` | 97 |
 | ML-KEM-768 (FIPS 203) | `mlkem.c` | 17 incl. 7 official ACVP vectors |
-| ML-DSA-65 (FIPS 204), primitive | `mldsa.c` | 67 incl. 17 official ACVP vectors |
-| v2 "Constellation" envelope | `sigil2.c` | 150 library + CLI script |
+| ML-DSA-65 (FIPS 204) | `mldsa.c` | 67 incl. 17 official ACVP vectors |
+| v2 "Constellation" envelope | `sigil2.c` | 197 library + fuzz + CLI script |
 
 The **v2 envelope (format `0x02`)** provides:
 
@@ -55,16 +55,19 @@ The **v2 envelope (format `0x02`)** provides:
 - **Streaming AEAD:** 1 MiB XChaCha20-Poly1305 chunks with counter/final-flag
   nonces and header/index/final AAD; reordering, duplication, truncation,
   extension and tampering fail closed in constant memory.
-- **Optional sender signature:** Ed25519 trailer over the envelope, accepted
-  only when opened with the expected signer public key.
+- **Optional sender signature:** hybrid Ed25519 + ML-DSA-65 trailer
+  (5363 bytes) by default; legacy Ed25519-only trailers (102 bytes) remain
+  readable. Accepted only when opened with the expected signer; hybrid
+  trailers require the full v2 public identity and both signatures must verify.
 - **Identities and detached signatures:** `keygen` (Ed25519 + X25519 +
-  ML-KEM-768), `sign`, `verify`, `hash`, `bench`.
+  ML-KEM-768 + ML-DSA-65; `ASK2`/`ASP2`), hybrid `sign`/`verify` (legacy
+  `ASS1` Ed25519 signatures still verify), `hash`, `bench`.
 
-ML-DSA-65 (FIPS 204) is also implemented from scratch in `mldsa.c` and
-verified against 17 official NIST ACVP sample vectors. It is currently a
-primitive only: the v2 envelope trailer and detached signatures still use
-Ed25519, and wiring hybrid Ed25519 + ML-DSA-65 signatures into the suite is
-the next additive step.
+ML-DSA-65 (FIPS 204) is implemented from scratch in `mldsa.c` and verified
+against 17 official NIST ACVP sample vectors. v0.5 wires it into v2 identities,
+envelope trailers and detached signatures as a hybrid with Ed25519; v1
+identities (`ASK1`/`ASP1`) and legacy Ed25519-only signatures remain
+readable.
 
 For the full byte-level construction, test-vector provenance and honest limits,
 read [docs/CRYPTO.md](docs/CRYPTO.md).
@@ -190,7 +193,7 @@ security; do not protect real secrets with this release.
 ## Integration (ATLAS constellation)
 
 - **Publishes:** `<cache>/atlas-sigil/status.json` and `atlas-sigil --status
-  [--json]`: `node`, `contract` (1), `version` (`0.4.0`), `present`,
+  [--json]`: `node`, `contract` (1), `version` (`0.5.0`), `present`,
   `updated`, `stage` (`prototype`), `cipher` (`sigil-core-v0.1`) and
   `envelope` (`constellation-0x02`).
 - **Consumes:** nothing yet; presence of neighbours is always optional.

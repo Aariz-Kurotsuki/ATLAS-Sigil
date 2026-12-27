@@ -37,7 +37,7 @@ not been independently reviewed.
 | X25519, Ed25519 | RFC 7748, RFC 8032 | `src/curve25519.c` | `tests/test_curve.c` (97) |
 | ML-KEM-768 | FIPS 203 | `src/mlkem.c` | `tests/test_mlkem.c` (17, incl. 7 ACVP) |
 | ML-DSA-65 | FIPS 204 | `src/mldsa.c` | `tests/test_mldsa.c` (67, incl. 17 ACVP) |
-| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (150) + `tests/test_v2_cli.sh` |
+| v2 envelope | this document | `src/sigil2.c` | `tests/test_sigil2.c` (197) + `tests/test_sigil2_fuzz.c` + `tests/test_v2_cli.sh` |
 
 Only C99, libc and POSIX are linked into the engine. No OpenSSL or other
 crypto library is used by `atlas-sigil`. Python/OpenSSL were used only as
@@ -56,7 +56,7 @@ independent cross-checks during development.
 | Ed25519 | RFC 8032 §7.1 TEST 1, 2, 3, SHA(abc) and TEST 1024; tamper and malformed-signature tests. |
 | ML-KEM-768 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`, retrieved 2026-12-27. `tests/vectors_mlkem768_acvp.txt` records the URLs and holds 2 keyGen, 3 encapsulation and 2 decapsulation cases (7 total). |
 | ML-DSA-65 | Official NIST ACVP **sample** vectors (`isSample=true`) from `usnistgov/ACVP-Server`: `ML-DSA-keyGen-FIPS204`, `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204`, retrieved 2026-12-27. `tests/vectors_mldsa65_acvp.txt` records the URLs and holds 2 keyGen, 6 sigGen (external, internal and externalMu; deterministic and hedged) and 9 sigVer (valid plus negative) cases (17 total). Extra tests cover determinism, context lengths 0/5/255/256, external/internal equivalence, tampering, malformed hints and bad arguments. |
-| v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. |
+| v2 envelope | No external standard or official vector exists for this composition. Tests cover deterministic construction, round-trips at 0, 1, 37, 1 MiB−1, 1 MiB, 1 MiB+5 and 2 MiB+7 bytes, wrong keys/passphrases, header/chunk/tag/trailer tampering, truncation, trailing data, chunk reorder/duplication, forged flags, non-canonical ML-KEM keys and low-order X25519 keys. Identity and signature tests cover v1 and v2 identity bundles, legacy Ed25519-only trailers/detached signatures, hybrid Ed25519 + ML-DSA-65 trailers/detached signatures, expected-signer mismatches (Ed25519, ML-DSA-65 and full identity), and every trailer region. |
 
 `tests/test_sigil2.c` also pins one **self-generated regression digest**:
 the SHA-256 of a fixed seed-mode envelope built from a fixed plaintext,
@@ -78,6 +78,11 @@ This is a change-detector for our own format, **not** an external vector.
 - HKDF-SHA512 info strings: `ATLAS-SIGIL-V2 seed` and
   `ATLAS-SIGIL-V2 recipient`.
 - Signature domain string: `ATLAS-SIGIL-V2-SIGN`.
+- Trailer/detached sizes: legacy Ed25519-only 102 bytes, hybrid Ed25519 +
+  ML-DSA-65 5363 bytes. ML-DSA-65 contexts: `ATLAS-SIGIL-V2-ENVELOPE`
+  (trailers) and `ATLAS-SIGIL-V2-DETACHED` (detached signature files).
+- Identity bundles: legacy `ASK1` 2469 / `ASP1` 1253 bytes; v2 `ASK2`
+  2501 / `ASP2` 3205 bytes.
 
 ## 5. Envelope format
 
@@ -191,7 +196,20 @@ ephemeral/salt randomness keeps keys distinct across envelopes.
 
 ### 5.5 Optional sender signature (recipient mode only)
 
-If flags bit 0 is set, the envelope ends with a 102-byte trailer:
+If flags bit 0 is set, the envelope ends with a signature trailer in one of
+two layouts. Both sign the same digest:
+
+```text
+digest = SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope_bytes_before_trailer)
+```
+
+`envelope_bytes_before_trailer` is the header followed by every record
+(`LE32(ct_len) || ciphertext || tag`) in order. Ed25519 signs the 64-byte
+digest directly (as in v0.4.0); ML-DSA-65 signs it through its external
+interface with the context `ATLAS-SIGIL-V2-ENVELOPE` and `rnd = 0`
+(deterministic). A hybrid trailer is valid only if **both** signatures verify.
+
+Legacy Ed25519-only trailer — **102 bytes** (`version 1`, `alg 1`):
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
@@ -201,72 +219,121 @@ If flags bit 0 is set, the envelope ends with a 102-byte trailer:
 | 6 | 32 | signer Ed25519 public key |
 | 38 | 64 | Ed25519 signature |
 
-```text
-digest = SHA-512("ATLAS-SIGIL-V2-SIGN" || envelope_bytes_before_trailer)
-signature = Ed25519.Sign(signer_ed_seed, digest)   # signs the 64-byte digest
-```
+Hybrid Ed25519 + ML-DSA-65 trailer — **5363 bytes** (`version 2`, `alg 2`):
 
-`envelope_bytes_before_trailer` is the header followed by every record
-(`LE32(ct_len) || ciphertext || tag`) in order.
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 4 | magic `"ASG2"` |
+| 4 | 1 | trailer version `2` |
+| 5 | 1 | algorithm `2` = Ed25519 + ML-DSA-65 |
+| 6 | 32 | signer Ed25519 public key |
+| 38 | 1952 | signer ML-DSA-65 public key |
+| 1990 | 64 | Ed25519 signature |
+| 2054 | 3309 | ML-DSA-65 signature |
+
+```text
+ed_sig = Ed25519.Sign(ed_seed, digest)
+pq_sig = ML-DSA-65.Sign(mldsa_sk, digest, ctx="ATLAS-SIGIL-V2-ENVELOPE",
+                        rnd=0^32)
+```
 
 Open rules:
 
-- A signed envelope **requires** the expected signer public key (CLI
-  `--pub SIGNER`). The embedded key alone is self-asserted and is not trusted.
-  Without an expected signer, open fails closed.
-- A mismatch between the embedded key and the expected signer is rejected.
-- An unsigned envelope opened with an expected signer is rejected.
+- A signed envelope **requires** the expected signer; the embedded keys alone
+  are self-asserted and not trusted. Without an expected signer, open fails
+  closed. A legacy trailer accepts a 32-byte Ed25519 public key
+  (`expected_signer`) or a full public identity (`expected_hybrid_signer`,
+  whose Ed25519 key is compared). A hybrid trailer **requires** the full
+  expected public identity with an ML-DSA-65 key; a v1 identity or a bare
+  Ed25519 key is rejected.
+- The embedded Ed25519 key (and, for hybrid, the embedded ML-DSA-65 key) must
+  match the expected identity in constant time; any mismatch is rejected.
+- If both expected-signer fields are supplied and their Ed25519 keys disagree,
+  open rejects the request as inconsistent.
+- An unsigned envelope opened with an expected signer (either field) is
+  rejected.
 - The signature flag is invalid in seed mode.
 - Any failure is detected before the CLI commits plaintext.
 
-Signing a digest with Ed25519 is a construction choice of this envelope, not a
-claim that Ed25519 is being used in a novel way.
+Both signatures are always evaluated without short-circuit, so a hybrid
+trailer fails closed unless Ed25519 **and** ML-DSA-65 both verify. Signing a
+digest with Ed25519 and ML-DSA-65 is a construction choice of this envelope,
+not a claim that either algorithm is being used in a novel way.
 
 ### 5.6 Recipient identity files
 
-A recipient identity bundles three independent key pairs: Ed25519 (signing),
-X25519 (key agreement) and ML-KEM-768 (KEM). Keygen consumes 128 CSPRNG bytes
-in the order `ed_seed(32) || x_secret(32) || mlkem_d(32) || mlkem_z(32)`.
+A v2 recipient identity bundles four key pairs: Ed25519 (classical signing),
+X25519 (key agreement), ML-KEM-768 (KEM) and ML-DSA-65 (post-quantum
+signing). Keygen consumes 160 CSPRNG bytes in the order
+`ed_seed(32) || x_secret(32) || mlkem_d(32) || mlkem_z(32) || mldsa_xi(32)`.
+The first 128 bytes are exactly the v1 layout, so a v1 identity is simply the
+v1 prefix of the same key material.
 
-Secret file `"ASK1"` — **2469 bytes**:
+Secret file `"ASK2"` — **2501 bytes**:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
-| 0 | 4 | `"ASK1"` |
-| 4 | 1 | version `1` |
+| 0 | 4 | `"ASK2"` |
+| 4 | 1 | version `2` |
 | 5 | 32 | Ed25519 seed |
 | 37 | 32 | X25519 secret |
 | 69 | 2400 | ML-KEM-768 decapsulation key (`s_hat || ek || H(ek) || z`) |
+| 2469 | 32 | ML-DSA-65 key-generation seed `xi` |
 
-Public file `"ASP1"` — **1253 bytes**:
+Public file `"ASP2"` — **3205 bytes**:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
-| 0 | 4 | `"ASP1"` |
-| 4 | 1 | version `1` |
+| 0 | 4 | `"ASP2"` |
+| 4 | 1 | version `2` |
 | 5 | 32 | Ed25519 public key |
 | 37 | 32 | X25519 public key |
 | 69 | 1184 | ML-KEM-768 encapsulation key |
+| 1253 | 1952 | ML-DSA-65 public key |
 
-Decoders require the exact length and magic/version. Secret key files are
-written atomically via a 0600 temporary file and are never printed by the CLI.
-The public file is derived separately by keygen and is also written atomically
+Legacy v1 bundles are still accepted by decoders: `"ASK1"` version 1 is
+**2469 bytes** (offsets 0–2468 above) and `"ASP1"` version 1 is **1253
+bytes** (offsets 0–1252 above); decoding them zeroes the ML-DSA fields and
+marks the identity as v1 (`has_mldsa = 0`). Encoders write v2 when the
+identity has an ML-DSA-65 key and v1 otherwise. ML-DSA-65 public keys are
+derived from the seed (`ML-DSA.KeyGen_internal(xi)`) when needed; the full
+ML-DSA-65 secret key is held only in memory during signing and wiped after
+use.
+
+Decoders require the exact length and matching magic/version for either
+version; any other length or version is rejected. Secret key files are written
+atomically via a 0600 temporary file and are never printed by the CLI. The
+public file is derived separately by keygen and is also written atomically
 (with 0600 permissions from the temporary file; users may `chmod 644` it).
 Keygen refuses stdout and identical output paths.
 
 ### 5.7 Detached signatures (CLI)
 
-`atlas-sigil sign` writes a 102-byte file:
+`atlas-sigil sign` writes a file in one of the same two signature layouts as
+the envelope trailer, under the `"ASS1"` magic:
 
 ```text
-"ASS1" || version(1) || alg(1 = Ed25519) || signer_pub(32) || sig(64)
-sig = Ed25519.Sign(signer_ed_seed, SHA-512("ATLAS-SIGIL-V2-SIGN" || message))
+legacy (102 bytes):
+"ASS1" || version(1) || alg(1 = Ed25519) || ed_pub(32) || ed_sig(64)
+
+hybrid (5363 bytes):
+"ASS1" || version(2) || alg(2 = Ed25519 + ML-DSA-65) ||
+ed_pub(32) || mldsa_pk(1952) || ed_sig(64) || mldsa_sig(3309)
+
+digest   = SHA-512("ATLAS-SIGIL-V2-SIGN" || message)
+ed_sig   = Ed25519.Sign(ed_seed, digest)
+mldsa_sig = ML-DSA-65.Sign(mldsa_sk, digest,
+                           ctx="ATLAS-SIGIL-V2-DETACHED", rnd=0^32)
 ```
 
-`verify` checks the exact 102-byte length, magic/version/algorithm, that the
-embedded public key matches `--pub`, and then the signature over the streamed
-digest. Exit 0 means valid; any failure is non-zero. This is hash-then-sign
-with a domain separator so envelope and detached signatures cannot be
+`sign` writes the hybrid file for a v2 signing key and the legacy Ed25519-only
+file for a v1 key (with a note on stderr). `verify` accepts either exact
+length/layout, requires the embedded Ed25519 key (and, for hybrid, the
+embedded ML-DSA-65 key) to match `--pub` — hybrid signatures require a v2
+public identity — and then checks the signature(s) over the streamed digest.
+Both algorithms are always evaluated for hybrid signatures. Exit 0 means
+valid; any failure is non-zero. This is hash-then-sign with distinct ML-DSA
+contexts for envelopes and detached signatures, so the two uses cannot be
 confused.
 
 ### 5.8 ML-DSA-65 primitive (FIPS 204)
@@ -287,9 +354,13 @@ internal and external-mu variants.
   `sg_mldsa65_verify_mu` — return 1 valid, 0 invalid (including malformed
   hints or out-of-range `z`), -1 for bad arguments.
 
-**Integration status:** ML-DSA-65 is currently available as a tested primitive
-only. The v2 envelope trailer and detached signatures still use Ed25519 (the
-sole remaining non-post-quantum signature path).
+**Integration status:** ML-DSA-65 is wired into v2 identities, hybrid envelope
+trailers and hybrid detached signatures alongside Ed25519 (sections 5.5–5.7).
+Signing uses the deterministic variant (`rnd = 0`) for reproducible outputs;
+hedged signing is supported by the primitive API. Legacy Ed25519-only trailers
+and detached signatures remain readable. The hybrid signature composition has
+not been externally reviewed, and the from-scratch ML-DSA-65 implementation is
+not audited.
 
 ## 6. Failure behaviour and resource use
 
@@ -308,13 +379,14 @@ sole remaining non-post-quantum signature path).
   bad header magic/version/suite/mode/flags/chunk size/reserved, invalid
   Argon2id parameters, non-canonical ML-KEM keys, low-order X25519 keys,
   truncated headers/records/trailer, bad tags, trailing bytes, wrong expected
-  signer, signed envelope without expected signer, unsigned envelope with
-  expected signer, and I/O errors.
+  signer (Ed25519, ML-DSA-65 or full identity), inconsistent expected signers,
+  hybrid trailer without a full v2 expected identity, signed envelope without
+  expected signer, unsigned envelope with expected signer, and I/O errors.
 - The legacy `encrypt`/`decrypt` commands and their v0/v0.1 format are
   unchanged; v2 shares no wire format with them. `open` accepts only v2
   binary envelopes (use `decrypt` for legacy text).
 
-## 7. CLI summary (v0.4.0)
+## 7. CLI summary (v0.5.0)
 
 ```text
 atlas-sigil encrypt --seed-file FILE [--in FILE] [--out FILE]
@@ -341,16 +413,23 @@ atlas-sigil --help
 - `seal --seed-file` reads a passphrase file (16–256 bytes, one trailing
   LF/CRLF stripped). `--argon2-*` options apply only to seed mode and are
   rejected with `--pub`.
-- `seal --pub` uses recipient mode; `--sign-key` adds the Ed25519 trailer.
-- `open --key` requires `--pub` for signed envelopes and rejects `--pub`
-  on unsigned ones.
+- `keygen` writes v2 identities (`ASK2`/`ASP2`, with ML-DSA-65 keys).
+- `seal --pub` uses recipient mode; `--sign-key` adds a hybrid Ed25519 +
+  ML-DSA-65 trailer for v2 keys (a legacy v1 key produces an Ed25519-only
+  trailer with a note on stderr).
+- `open --key` accepts both legacy Ed25519-only and hybrid trailers, requires
+  `--pub` for signed envelopes, and rejects `--pub` on unsigned ones. A v2
+  public identity verifies both trailer types; a v1 public identity only
+  verifies legacy trailers.
+- `sign` writes hybrid detached signatures for v2 keys (legacy Ed25519-only
+  for v1 keys); `verify` accepts both.
 - `--in -` / omitted reads stdin; `--out -` / omitted writes stdout. For
   `open` to stdout, plaintext is staged in an unlinked temporary file and
   copied only after verification succeeds.
 - `hash` prints SHA-256, SHA3-256, SHA-512 and BLAKE2b-512 lines for the
   input stream.
 - `bench` prints measured portable-C99 timings (ML-KEM-768, X25519, Ed25519,
-  XChaCha20-Poly1305, SHA-256, SHA3-256, default Argon2id).
+  ML-DSA-65, XChaCha20-Poly1305, SHA-256, SHA3-256, default Argon2id).
 - `--status --json` keeps the existing fields and adds
   `"envelope":"constellation-0x02"`; plain `--status` adds an `envelope:`
   line. `stage` remains `prototype` until external review exists.
@@ -371,10 +450,19 @@ atlas-sigil --help
   64 MiB default raises attacker cost but does not create entropy.
 - **Untrusted envelopes can request up to 256 MiB** of Argon2id memory; this is
   bounded but still a local resource cost.
-- **ML-DSA-65 is not yet wired into the envelope or detached signatures.** It
-  passes the official ACVP sample vectors and negative tests as a primitive,
-  but no suite format uses it yet; hybrid Ed25519 + ML-DSA-65 signing is the
-  next additive step.
+- **Hybrid signatures use deterministic ML-DSA-65 (`rnd = 0`).** The
+  deterministic variant is used for reproducible tests; it is not claimed to
+  be hedged against fault attacks. Hedged signing exists in the primitive API
+  but is not yet exposed by the CLI/envelope format.
+- **Key seeding:** a v2 identity stores a 32-byte ML-DSA-65 seed (like the
+  Ed25519 seed and ML-KEM `d`/`z`), so identity files are seed-based rather
+  than expanded-key based. Compromise of an identity file compromises all four
+  key pairs; this is the same trust model as v1.
+- **ML-DSA-65 performance and size:** hybrid signatures add 3309 + 1952 = 5261
+  bytes to each signed envelope or detached signature. On the development
+  machine (portable C99, see `bench`) ML-DSA-65 keygen/sign/verify are on the
+  order of 1–2 ms each, so hybrid signing is visibly slower than Ed25519-only
+  signing but remains interactive.
 - **No independent v2 vectors exist.** The format is our own, tested against
   itself and by negative tests. Review the code before trusting it.
 - **GUI** still exposes only the legacy v0.1 flow; it builds and its tests

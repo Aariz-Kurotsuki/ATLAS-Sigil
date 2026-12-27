@@ -8,6 +8,7 @@
 #include "chacha.h"
 #include "curve25519.h"
 #include "mlkem.h"
+#include "mldsa.h"
 #include "argon2.h"
 
 #include <errno.h>
@@ -24,7 +25,7 @@
 #include <unistd.h>
 
 #ifndef SIGIL_VERSION
-#define SIGIL_VERSION "0.4.0"
+#define SIGIL_VERSION "0.5.0"
 #endif
 
 #define SIGIL_NODE "atlas-sigil"
@@ -40,19 +41,22 @@ static void print_usage(FILE *out) {
             "  atlas-sigil decrypt --seed-file FILE [--in FILE] [--out FILE]\n"
             "      Legacy v0/v0.1 text envelopes (pair-encoded, 8-32 char seed).\n"
             "  atlas-sigil keygen --out PRIVATE --pub PUBLIC\n"
-            "      Generate a recipient identity (Ed25519 + X25519 + ML-KEM-768).\n"
+            "      Generate an identity (Ed25519 + X25519 + ML-KEM-768 + ML-DSA-65).\n"
             "  atlas-sigil seal (--seed-file FILE | --pub PUBLIC [--sign-key PRIVATE])\n"
             "                   [--in FILE] [--out FILE]\n"
             "      Write a v2 binary envelope (passphrase/Argon2id or recipient/hybrid).\n"
-            "      Optional: --argon2-mem KiB (default 65536), --argon2-time N (3),\n"
-            "      --argon2-lanes N (1).\n"
+            "      --sign-key signs with hybrid Ed25519 + ML-DSA-65 (legacy v1 keys\n"
+            "      produce an Ed25519-only trailer).  Optional: --argon2-mem KiB\n"
+            "      (default 65536), --argon2-time N (3), --argon2-lanes N (1).\n"
             "  atlas-sigil open (--seed-file FILE | --key PRIVATE [--pub SIGNER])\n"
             "                   [--in FILE] [--out FILE]\n"
-            "      Verify and decrypt a v2 binary envelope.\n"
+            "      Verify and decrypt a v2 binary envelope (legacy Ed25519 trailers\n"
+            "      and hybrid Ed25519 + ML-DSA-65 trailers are both accepted).\n"
             "  atlas-sigil sign --key PRIVATE [--in FILE] [--out FILE]\n"
-            "      Detached Ed25519 signature file for a message.\n"
+            "      Detached hybrid Ed25519 + ML-DSA-65 signature (legacy v1 keys\n"
+            "      produce an Ed25519-only signature).\n"
             "  atlas-sigil verify --pub PUBLIC --sig SIG [--in FILE]\n"
-            "      Verify a detached signature (exit 0 valid, 1 invalid).\n"
+            "      Verify a detached signature, legacy or hybrid (exit 0 valid, 1 invalid).\n"
             "  atlas-sigil hash [--in FILE]    SHA-256, SHA3-256, SHA-512, BLAKE2b-512\n"
             "  atlas-sigil bench               Measure primitives and Argon2id default\n"
             "  atlas-sigil --status [--json]   Publish status and print it\n"
@@ -65,7 +69,8 @@ static void print_usage(FILE *out) {
             "Encrypt/decrypt keep the legacy text format (two characters A-Z a-z 0-9\n"
             "per byte, seed alphabet, 8-32 chars).  keygen/seal/open/sign/verify use\n"
             "the v2 binary envelope (format 0x02): Argon2id (v2 passphrase >= 16 bytes)\n"
-            "or hybrid X25519 + ML-KEM-768, HKDF-SHA512, 1 MiB XChaCha20-Poly1305 chunks.\n"
+            "or hybrid X25519 + ML-KEM-768, HKDF-SHA512, 1 MiB XChaCha20-Poly1305 chunks,\n"
+            "with hybrid Ed25519 + ML-DSA-65 sender signatures.\n"
             "Private keys are written atomically with mode 0600 and never printed.\n"
             "\n"
             "Experimental: standards implemented from scratch, not audited, not for\n"
@@ -883,7 +888,7 @@ static int cmd_keygen(int argc, char **argv) {
         (void)unlink(pub_path);
         goto done;
     }
-    printf("keygen: wrote private key and public identity\n");
+    printf("keygen: wrote private key and public identity (hybrid Ed25519 + ML-DSA-65 signatures)\n");
     rc = 0;
 done:
     sigil_wipe(rnd, sizeof rnd);
@@ -975,6 +980,11 @@ static int cmd_seal(int argc, char **argv) {
         if (sign_key) {
             if (load_secret_id("signing key", sign_key, &signer) != 0) goto cleanup;
             opt.sign_seed = signer.ed_seed;
+            if (signer.has_mldsa) {
+                opt.sign_mldsa_seed = signer.mldsa_seed;
+            } else {
+                fprintf(stderr, "atlas-sigil: note: legacy signing key has no ML-DSA-65 key; writing an Ed25519-only signature trailer\n");
+            }
         }
         rnd_len = 64;
     }
@@ -1058,6 +1068,7 @@ static int cmd_open(int argc, char **argv) {
         if (pub_path) {
             if (load_public_id("expected signer public key", pub_path, &signer_pub) != 0) goto cleanup;
             opt.expected_signer = signer_pub.ed_pub;
+            if (signer_pub.has_mldsa) opt.expected_hybrid_signer = &signer_pub;
         }
     }
     in_fd = input_open(in_path);
@@ -1105,6 +1116,28 @@ static int hash_stream_domain(int fd, uint8_t digest[64]) {
     return 0;
 }
 
+/* Hybrid detached signature over the 64-byte domain-separated digest.
+ * Deterministic ML-DSA-65 (rnd = 0) with the detached-signature context. */
+static int cli_hybrid_sign_digest(uint8_t ed_sig[64],
+                                  uint8_t pq_pub[SG_MLDSA65_PK_BYTES],
+                                  uint8_t pq_sig[SG_MLDSA65_SIG_BYTES],
+                                  const uint8_t ed_seed[32],
+                                  const uint8_t pq_seed[SG_MLDSA65_SEED_BYTES],
+                                  const uint8_t digest[64]) {
+    uint8_t sk[SG_MLDSA65_SK_BYTES];
+    uint8_t zero[SG_MLDSA65_RND_BYTES] = {0};
+    int rc = -1;
+    if (sg_mldsa65_keygen(pq_pub, sk, pq_seed) != 0) goto done;
+    if (sg_mldsa65_sign(pq_sig, sk, digest, 64,
+                        (const uint8_t *)SG2_SIG_CTX_DETACHED,
+                        sizeof(SG2_SIG_CTX_DETACHED) - 1u, zero) != 0) goto done;
+    if (sg_ed25519_sign(ed_sig, digest, 64, ed_seed) != 0) goto done;
+    rc = 0;
+done:
+    sigil_wipe(sk, sizeof sk);
+    return rc;
+}
+
 static int cmd_sign(int argc, char **argv) {
     const char *key_path = NULL, *in_path = NULL, *out_path = NULL;
     for (int i = 0; i < argc; i++) {
@@ -1128,7 +1161,8 @@ static int cmd_sign(int argc, char **argv) {
         return 2;
     }
     sg2_secret_id sec;
-    uint8_t digest[64], sig[64], pk[32], sigfile[SG2_DETACHED_SIG_SIZE];
+    uint8_t digest[64], sigfile[SG2_DETACHED_SIG_SIZE];
+    size_t sig_len;
     int in_fd = -1, rc = 1, have_out = 0;
     sigil_output out;
     memset(&sec, 0, sizeof sec);
@@ -1136,22 +1170,46 @@ static int cmd_sign(int argc, char **argv) {
     in_fd = input_open(in_path);
     if (in_fd < 0) goto cleanup;
     if (hash_stream_domain(in_fd, digest) != 0) goto cleanup;
-    if (sg_ed25519_sign(sig, digest, sizeof digest, sec.ed_seed) != 0) {
-        fprintf(stderr, "atlas-sigil: signing failed\n");
-        goto cleanup;
-    }
-    sg_ed25519_public_key(pk, sec.ed_seed);
     sigfile[0] = (uint8_t)SG2_DETACHED_SIG_MAGIC0;
     sigfile[1] = (uint8_t)SG2_DETACHED_SIG_MAGIC1;
     sigfile[2] = (uint8_t)SG2_DETACHED_SIG_MAGIC2;
     sigfile[3] = (uint8_t)SG2_DETACHED_SIG_MAGIC3;
-    sigfile[4] = 1u;
-    sigfile[5] = (uint8_t)SG2_SIG_ALG_ED25519;
-    memcpy(sigfile + 6, pk, 32);
-    memcpy(sigfile + 38, sig, 64);
+    if (sec.has_mldsa) {
+        uint8_t ed_sig[64], pq_sig[SG_MLDSA65_SIG_BYTES];
+        uint8_t pq_pub[SG_MLDSA65_PK_BYTES], ed_pub[32];
+        if (cli_hybrid_sign_digest(ed_sig, pq_pub, pq_sig, sec.ed_seed,
+                                   sec.mldsa_seed, digest) != 0) {
+            fprintf(stderr, "atlas-sigil: signing failed\n");
+            goto cleanup;
+        }
+        sg_ed25519_public_key(ed_pub, sec.ed_seed);
+        sigfile[SG2_SIG_OFF_VERSION] = 2u;
+        sigfile[SG2_SIG_OFF_ALG] = (uint8_t)SG2_SIG_ALG_HYBRID;
+        memcpy(sigfile + SG2_SIG_OFF_ED_PUB, ed_pub, 32);
+        memcpy(sigfile + SG2_SIG_OFF_PQ_PUB, pq_pub, SG_MLDSA65_PK_BYTES);
+        memcpy(sigfile + SG2_SIG_OFF_ED_SIG, ed_sig, 64);
+        memcpy(sigfile + SG2_SIG_OFF_PQ_SIG, pq_sig, SG_MLDSA65_SIG_BYTES);
+        sig_len = SG2_DETACHED_SIG_SIZE;
+        sigil_wipe(ed_sig, sizeof ed_sig);
+        sigil_wipe(pq_sig, sizeof pq_sig);
+    } else {
+        uint8_t sig[64], pk[32];
+        if (sg_ed25519_sign(sig, digest, sizeof digest, sec.ed_seed) != 0) {
+            fprintf(stderr, "atlas-sigil: signing failed\n");
+            goto cleanup;
+        }
+        sg_ed25519_public_key(pk, sec.ed_seed);
+        sigfile[SG2_SIG_OFF_VERSION] = 1u;
+        sigfile[SG2_SIG_OFF_ALG] = (uint8_t)SG2_SIG_ALG_ED25519;
+        memcpy(sigfile + SG2_SIG_OFF_ED_PUB, pk, 32);
+        memcpy(sigfile + SG2_SIG_OFF_V1_SIG, sig, 64);
+        sig_len = SG2_DETACHED_SIG_V1_SIZE;
+        fprintf(stderr, "atlas-sigil: note: legacy signing key has no ML-DSA-65 key; writing an Ed25519-only signature\n");
+        sigil_wipe(sig, sizeof sig);
+    }
     if (output_open(&out, out_path, 0) != 0) goto cleanup;
     have_out = 1;
-    if (write_all(out.fd, sigfile, sizeof sigfile) != 0) {
+    if (write_all(out.fd, sigfile, sig_len) != 0) {
         fprintf(stderr, "atlas-sigil: output write failed: %s\n", strerror(errno));
         goto cleanup;
     }
@@ -1163,7 +1221,7 @@ cleanup:
     if (in_fd >= 0) input_close(in_fd);
     sigil_wipe(&sec, sizeof sec);
     sigil_wipe(digest, sizeof digest);
-    sigil_wipe(sig, sizeof sig);
+    sigil_wipe(sigfile, sizeof sigfile);
     return rc;
 }
 
@@ -1192,27 +1250,60 @@ static int cmd_verify(int argc, char **argv) {
     sg2_public_id pub;
     uint8_t sigfile[SG2_DETACHED_SIG_SIZE], digest[64];
     size_t sig_len = 0;
-    int in_fd = -1, rc = 1;
+    int in_fd = -1, rc = 1, legacy = 0;
     if (load_public_id("public key", pub_path, &pub) != 0) return 1;
     if (read_small_file("signature file", sig_path, sigfile, sizeof sigfile, &sig_len) != 0)
         return 1;
-    if (sig_len != SG2_DETACHED_SIG_SIZE ||
+    if (sig_len < 6 ||
         sigfile[0] != (uint8_t)SG2_DETACHED_SIG_MAGIC0 ||
         sigfile[1] != (uint8_t)SG2_DETACHED_SIG_MAGIC1 ||
         sigfile[2] != (uint8_t)SG2_DETACHED_SIG_MAGIC2 ||
-        sigfile[3] != (uint8_t)SG2_DETACHED_SIG_MAGIC3 ||
-        sigfile[4] != 1u || sigfile[5] != (uint8_t)SG2_SIG_ALG_ED25519) {
+        sigfile[3] != (uint8_t)SG2_DETACHED_SIG_MAGIC3) {
         fprintf(stderr, "atlas-sigil: malformed signature file\n");
         return 1;
     }
-    if (sg_ct_equal(sigfile + 6, pub.ed_pub, 32) != 0) {
-        fprintf(stderr, "atlas-sigil: signature was made by a different key\n");
+    if (sig_len == SG2_DETACHED_SIG_V1_SIZE &&
+        sigfile[SG2_SIG_OFF_VERSION] == 1u &&
+        sigfile[SG2_SIG_OFF_ALG] == (uint8_t)SG2_SIG_ALG_ED25519) {
+        legacy = 1;
+        if (sg_ct_equal(sigfile + SG2_SIG_OFF_ED_PUB, pub.ed_pub, 32) != 0) {
+            fprintf(stderr, "atlas-sigil: signature was made by a different key\n");
+            return 1;
+        }
+    } else if (sig_len == SG2_DETACHED_SIG_SIZE &&
+               sigfile[SG2_SIG_OFF_VERSION] == 2u &&
+               sigfile[SG2_SIG_OFF_ALG] == (uint8_t)SG2_SIG_ALG_HYBRID) {
+        if (!pub.has_mldsa) {
+            fprintf(stderr, "atlas-sigil: hybrid signature requires a version 2 public identity (with ML-DSA-65)\n");
+            return 1;
+        }
+        if (sg_ct_equal(sigfile + SG2_SIG_OFF_ED_PUB, pub.ed_pub, 32) != 0 ||
+            sg_ct_equal(sigfile + SG2_SIG_OFF_PQ_PUB, pub.mldsa_pk,
+                        SG_MLDSA65_PK_BYTES) != 0) {
+            fprintf(stderr, "atlas-sigil: signature was made by a different key\n");
+            return 1;
+        }
+    } else {
+        fprintf(stderr, "atlas-sigil: malformed signature file\n");
         return 1;
     }
     in_fd = input_open(in_path);
     if (in_fd < 0) return 1;
     if (hash_stream_domain(in_fd, digest) == 0) {
-        if (sg_ed25519_verify(sigfile + 38, digest, sizeof digest, pub.ed_pub) == 1) {
+        int valid;
+        if (legacy) {
+            valid = sg_ed25519_verify(sigfile + SG2_SIG_OFF_V1_SIG, digest,
+                                      sizeof digest, pub.ed_pub) == 1;
+        } else {
+            int ve = sg_ed25519_verify(sigfile + SG2_SIG_OFF_ED_SIG, digest,
+                                       sizeof digest, pub.ed_pub);
+            int vp = sg_mldsa65_verify(pub.mldsa_pk, digest, sizeof digest,
+                                       sigfile + SG2_SIG_OFF_PQ_SIG,
+                                       (const uint8_t *)SG2_SIG_CTX_DETACHED,
+                                       sizeof(SG2_SIG_CTX_DETACHED) - 1u);
+            valid = (ve == 1 && vp == 1);
+        }
+        if (valid) {
             printf("signature valid\n");
             rc = 0;
         } else {
@@ -1382,6 +1473,37 @@ static int cmd_bench(int argc, char **argv) {
             }
             printf("Ed25519 verify    : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / vn);
         }
+    }
+    /* ML-DSA-65 (deterministic rnd = 0) */
+    {
+        uint8_t pqpk[SG_MLDSA65_PK_BYTES], pqsk[SG_MLDSA65_SK_BYTES];
+        uint8_t pqsig[SG_MLDSA65_SIG_BYTES];
+        uint8_t pqrnd[SG_MLDSA65_RND_BYTES] = {0};
+        static const uint8_t pmsg[64] = { 9, 8, 7, 6, 5 };
+        const int kn = 20, sn = 20, vn = 10;
+        double t0;
+        if (sg_mldsa65_keygen(pqpk, pqsk, d) != 0) goto fail;
+        t0 = monotonic_s();
+        for (int i = 0; i < kn; i++) {
+            d[0] = (uint8_t)i;
+            if (sg_mldsa65_keygen(pqpk, pqsk, d) != 0) goto fail;
+            sink ^= pqpk[i % SG_MLDSA65_PK_BYTES];
+        }
+        printf("ML-DSA-65 keygen  : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / kn);
+        if (sg_mldsa65_keygen(pqpk, pqsk, d) != 0) goto fail;
+        t0 = monotonic_s();
+        for (int i = 0; i < sn; i++) {
+            if (sg_mldsa65_sign(pqsig, pqsk, pmsg, sizeof pmsg, NULL, 0, pqrnd) != 0) goto fail;
+            sink ^= pqsig[i % SG_MLDSA65_SIG_BYTES];
+        }
+        printf("ML-DSA-65 sign    : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / sn);
+        t0 = monotonic_s();
+        for (int i = 0; i < vn; i++) {
+            int vr = sg_mldsa65_verify(pqpk, pmsg, sizeof pmsg, pqsig, NULL, 0);
+            if (vr != 1) goto fail;
+            sink ^= (uint32_t)vr;
+        }
+        printf("ML-DSA-65 verify  : %8.3f ms/op\n", (monotonic_s() - t0) * 1000.0 / vn);
     }
     /* AEAD + hash throughput on 1 MiB */
     buf1 = malloc(SG2_CHUNK_SIZE);

@@ -26,6 +26,7 @@ printf 'different message' > "$TMP/other"
 
 # ---- header helpers ----
 hdr6() { od -An -tx1 -N6 "$1" | tr -d ' \n'; }
+hdr5() { od -An -tx1 -N5 "$1" | tr -d ' \n'; }
 fsize() { wc -c < "$1" | tr -d ' '; }
 flip_byte() {
     b="$(od -An -tu1 -j "$2" -N1 "$1" | tr -d ' ')"
@@ -40,8 +41,10 @@ flip_byte() {
     fail "keygen bob"
 "$BIN" keygen --out "$TMP/signer.key" --pub "$TMP/signer.pub" >/dev/null ||
     fail "keygen signer"
-[ "$(fsize "$TMP/alice.key")" = 2469 ] || fail "private key size"
-[ "$(fsize "$TMP/alice.pub")" = 1253 ] || fail "public key size"
+[ "$(fsize "$TMP/alice.key")" = 2501 ] || fail "private key size"
+[ "$(fsize "$TMP/alice.pub")" = 3205 ] || fail "public key size"
+[ "$(hdr5 "$TMP/alice.key")" = "41534b3202" ] || fail "private key magic/version: $(hdr5 "$TMP/alice.key")"
+[ "$(hdr5 "$TMP/alice.pub")" = "4153503202" ] || fail "public key magic/version: $(hdr5 "$TMP/alice.pub")"
 [ "$(stat -c %a "$TMP/alice.key")" = 600 ] || fail "private key mode is not 0600"
 [ ! -e "$TMP/same" ] || fail "unexpected file"
 if "$BIN" keygen --out "$TMP/same" --pub "$TMP/same" >/dev/null 2>&1; then
@@ -187,8 +190,10 @@ cmp -s "$TMP/big" "$TMP/big.rec.pt" || fail "recipient roundtrip big"
     --in "$TMP/msg" --out "$TMP/msg.signed.ct" || fail "signed seal"
 [ "$(hdr6 "$TMP/msg.signed.ct")" = "415302010201" ] ||
     fail "signed header: $(hdr6 "$TMP/msg.signed.ct")"
-[ "$(fsize "$TMP/msg.signed.ct")" = 1278 ] ||
+[ "$(fsize "$TMP/msg.signed.ct")" = 6539 ] ||
     fail "signed envelope size: $(fsize "$TMP/msg.signed.ct")"
+[ "$(od -An -tx1 -j 1176 -N6 "$TMP/msg.signed.ct" | tr -d ' \n')" = "415347320202" ] ||
+    fail "hybrid trailer magic/version/alg"
 "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
     --in "$TMP/msg.signed.ct" --out "$TMP/msg.signed.pt" || fail "signed open"
 cmp -s "$TMP/msg" "$TMP/msg.signed.pt" || fail "signed roundtrip"
@@ -203,12 +208,16 @@ if "$BIN" open --key "$TMP/alice.key" --in "$TMP/msg.signed.ct" --out "$TMP/nosi
 fi
 [ ! -e "$TMP/nosigcheck.pt" ] || fail "signed envelope without --pub left output"
 
-# Tamper with header bytes and every region of the signature trailer.
+# Tamper with header bytes and every region of the hybrid signature trailer
+# (5363 bytes: magic 4, version 1, alg 1, Ed25519 pub 32, ML-DSA-65 pub 1952,
+#  Ed25519 sig 64, ML-DSA-65 sig 3309).
 sz="$(fsize "$TMP/msg.signed.ct")"
-tbase=$((sz - 102))
+tbase=$((sz - 5363))
 for off in 2 4 6 10 14 20 "$((tbase + 0))" "$((tbase + 1))" "$((tbase + 2))" \
            "$((tbase + 3))" "$((tbase + 4))" "$((tbase + 5))" "$((tbase + 6))" \
-           "$((tbase + 37))" "$((tbase + 38))" "$((tbase + 70))" "$((sz - 1))"; do
+           "$((tbase + 37))" "$((tbase + 38))" "$((tbase + 39))" "$((tbase + 1989))" \
+           "$((tbase + 1990))" "$((tbase + 1994))" "$((tbase + 2053))" \
+           "$((tbase + 2054))" "$((tbase + 2055))" "$((sz - 1))"; do
     cp "$TMP/msg.signed.ct" "$TMP/sigtamper.ct"
     flip_byte "$TMP/sigtamper.ct" "$off"
     if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
@@ -234,9 +243,9 @@ fi
 # ---- detached signatures ----
 "$BIN" sign --key "$TMP/signer.key" --in "$TMP/msg" --out "$TMP/msg.sig" ||
     fail "detached sign"
-[ "$(fsize "$TMP/msg.sig")" = 102 ] || fail "detached signature size"
-[ "$(od -An -tx1 -N4 "$TMP/msg.sig" | tr -d ' \n')" = "41535331" ] ||
-    fail "detached signature magic"
+[ "$(fsize "$TMP/msg.sig")" = 5363 ] || fail "detached signature size"
+[ "$(hdr6 "$TMP/msg.sig")" = "415353310202" ] ||
+    fail "detached signature magic/version/alg"
 out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" --in "$TMP/msg")" ||
     fail "detached verify"
 [ "$out" = "signature valid" ] || fail "detached verify output: $out"
@@ -246,19 +255,78 @@ fi
 if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" --in "$TMP/other" >/dev/null 2>&1; then
     fail "detached verify accepted wrong message"
 fi
-cp "$TMP/msg.sig" "$TMP/msg.sig.bad"
-flip_byte "$TMP/msg.sig.bad" 101
-if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig.bad" --in "$TMP/msg" >/dev/null 2>&1; then
-    fail "detached verify accepted tampered signature"
-fi
-head -c 101 "$TMP/msg.sig" > "$TMP/msg.sig.short"
+for off in 0 3 4 5 6 37 38 1989 1990 2053 2054 2100 5362; do
+    cp "$TMP/msg.sig" "$TMP/msg.sig.bad"
+    flip_byte "$TMP/msg.sig.bad" "$off"
+    if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig.bad" --in "$TMP/msg" >/dev/null 2>&1; then
+        fail "detached verify accepted tampered signature at $off"
+    fi
+done
+head -c 5362 "$TMP/msg.sig" > "$TMP/msg.sig.short"
 if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig.short" --in "$TMP/msg" >/dev/null 2>&1; then
     fail "detached verify accepted short signature file"
+fi
+head -c 102 "$TMP/msg.sig" > "$TMP/msg.sig.v1trunc"
+if "$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig.v1trunc" --in "$TMP/msg" >/dev/null 2>&1; then
+    fail "detached verify accepted v2 header at v1 length"
 fi
 # Verify from stdin.
 out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.sig" < "$TMP/msg")" ||
     fail "detached verify stdin"
 [ "$out" = "signature valid" ] || fail "detached verify stdin output"
+
+# ---- legacy v1 identity compatibility ----
+# A v1 bundle is the v2 prefix (same key material) with ASK1/ASP1 magic and
+# version byte 1.  The new binary must read v1 keys and legacy Ed25519-only
+# signatures/trailers while still verifying them with v2 public identities.
+head -c 2469 "$TMP/signer.key" > "$TMP/legacy-signer.key"
+printf '1\001' | dd of="$TMP/legacy-signer.key" bs=1 seek=3 conv=notrunc 2>/dev/null
+head -c 1253 "$TMP/signer.pub" > "$TMP/legacy-signer.pub"
+printf '1\001' | dd of="$TMP/legacy-signer.pub" bs=1 seek=3 conv=notrunc 2>/dev/null
+[ "$(fsize "$TMP/legacy-signer.key")" = 2469 ] || fail "legacy private key size"
+[ "$(fsize "$TMP/legacy-signer.pub")" = 1253 ] || fail "legacy public key size"
+[ "$(hdr5 "$TMP/legacy-signer.key")" = "41534b3101" ] || fail "legacy secret magic"
+[ "$(hdr5 "$TMP/legacy-signer.pub")" = "4153503101" ] || fail "legacy public magic"
+
+"$BIN" sign --key "$TMP/legacy-signer.key" --in "$TMP/msg" --out "$TMP/msg.legacy.sig" \
+    2>"$TMP/legacy-sign.err" || fail "legacy detached sign"
+[ "$(fsize "$TMP/msg.legacy.sig")" = 102 ] || fail "legacy detached signature size"
+[ "$(hdr6 "$TMP/msg.legacy.sig")" = "415353310101" ] ||
+    fail "legacy detached signature header: $(hdr6 "$TMP/msg.legacy.sig")"
+grep -q 'Ed25519-only' "$TMP/legacy-sign.err" ||
+    fail "legacy signing key note missing on stderr"
+out="$("$BIN" verify --pub "$TMP/legacy-signer.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg")" ||
+    fail "legacy detached verify with legacy pub"
+[ "$out" = "signature valid" ] || fail "legacy detached verify output: $out"
+out="$("$BIN" verify --pub "$TMP/signer.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg")" ||
+    fail "legacy detached verify with v2 pub"
+[ "$out" = "signature valid" ] || fail "legacy v2-pub verify output: $out"
+if "$BIN" verify --pub "$TMP/alice.pub" --sig "$TMP/msg.legacy.sig" --in "$TMP/msg" >/dev/null 2>&1; then
+    fail "legacy detached verify accepted wrong key"
+fi
+
+"$BIN" seal --pub "$TMP/alice.pub" --sign-key "$TMP/legacy-signer.key" \
+    --in "$TMP/msg" --out "$TMP/msg.legacy.ct" 2>/dev/null || fail "legacy signed seal"
+[ "$(fsize "$TMP/msg.legacy.ct")" = 1278 ] ||
+    fail "legacy signed envelope size: $(fsize "$TMP/msg.legacy.ct")"
+[ "$(od -An -tx1 -j 1176 -N6 "$TMP/msg.legacy.ct" | tr -d ' \n')" = "415347320101" ] ||
+    fail "legacy trailer magic/version/alg"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/legacy-signer.pub" \
+    --in "$TMP/msg.legacy.ct" --out "$TMP/msg.legacy.pt" || fail "legacy trailer open (legacy pub)"
+cmp -s "$TMP/msg" "$TMP/msg.legacy.pt" || fail "legacy trailer roundtrip"
+"$BIN" open --key "$TMP/alice.key" --pub "$TMP/signer.pub" \
+    --in "$TMP/msg.legacy.ct" --out "$TMP/msg.legacy2.pt" || fail "legacy trailer open (v2 pub)"
+cmp -s "$TMP/msg" "$TMP/msg.legacy2.pt" || fail "legacy trailer v2-pub roundtrip"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/bob.pub" \
+        --in "$TMP/msg.legacy.ct" --out "$TMP/legacybad.pt" 2>/dev/null; then
+    fail "legacy trailer accepted wrong signer"
+fi
+[ ! -e "$TMP/legacybad.pt" ] || fail "legacy wrong signer left output"
+if "$BIN" open --key "$TMP/alice.key" --pub "$TMP/legacy-signer.pub" \
+        --in "$TMP/msg.signed.ct" --out "$TMP/legacyhyb.pt" 2>/dev/null; then
+    fail "hybrid trailer accepted legacy v1 public identity"
+fi
+[ ! -e "$TMP/legacyhyb.pt" ] || fail "hybrid trailer with legacy pub left output"
 
 # ---- hash ----
 check_hash() {

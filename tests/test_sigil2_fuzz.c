@@ -2,9 +2,9 @@
  *
  * Deterministic PRNG (fixed default seed) drives random plaintext sizes and
  * contents across chunk boundaries.  Every envelope is sealed and opened in
- * signed recipient mode, the exact envelope size is checked against the
- * framing formula, and random byte flips, truncations and trailing bytes must
- * all fail closed.  A short seed-mode loop covers passphrase mode as well.
+ * hybrid-signed recipient mode (Ed25519 + ML-DSA-65 trailer), the exact
+ * envelope size is checked against the framing formula, and random byte flips,
+ * truncations and trailing bytes must all fail closed.  A short seed-mode loop covers passphrase mode as well.
  *
  * Usage: tests/test_sigil2_fuzz [iterations]   (default 40, seed recipient)
  *        Seed mode runs a fixed 8 iterations.  Exit 0 = all passed. */
@@ -168,11 +168,14 @@ int main(int argc, char **argv) {
         sopt.mode = SG2_MODE_RECIPIENT;
         sopt.recipient = &pub_a;
         sopt.sign_seed = sec_b.ed_seed;
+        sopt.sign_mldsa_seed = sec_b.mldsa_seed;
         oopt = sopt;
         oopt.recipient = NULL;
         oopt.recipient_sk = &sec_a;
         oopt.sign_seed = NULL;
+        oopt.sign_mldsa_seed = NULL;
         oopt.expected_signer = pub_b.ed_pub;
+        oopt.expected_hybrid_signer = &pub_b;
 
         check(seal_buf(pt, n, &sopt, rnd, sizeof rnd, &ct, &ctlen, err, sizeof err) == 0,
               "signed recipient seal", i, n);

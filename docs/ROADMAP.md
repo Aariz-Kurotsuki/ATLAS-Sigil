@@ -118,10 +118,14 @@ removed from the worktree, and M11/M12 below were added.)
   sigVer positive+negative) stored in tests/vectors_mldsa65_acvp.txt with provenance URLs.
 - DONE and committed; see docs/NIGHT_CHECKPOINT.md M11 section.
 
-### M12 — Post-quantum signatures in the suite (additive)
+### M12 — Post-quantum signatures in the suite (additive)   [DONE, v0.5.0]
 - Wire ML-DSA-65 into identity files (new version carrying an ML-DSA-65 key pair), detached signatures
   (hybrid Ed25519 + ML-DSA-65, new algorithm id) and the v2 envelope trailer (hybrid), while continuing
   to read existing v1 identities, ASS1 Ed25519 signatures and ASG2 alg 1 Ed25519 envelopes unchanged.
 - CLI: keygen generates the full hybrid identity; sign/verify and seal/open --sign-key/--pub use hybrid
   by default for new outputs; opening/verifying old Ed25519-only artifacts still works. Bench ML-DSA-65.
 - New tests for hybrid round-trips, mixed-key rejection, legacy compatibility and CLI; update docs.
+- DONE in v0.5.0: v2 `ASK2`/`ASP2` identities (2501/3205 bytes, 160-byte keygen random), legacy
+  `ASK1`/`ASP1` still readable; hybrid 5363-byte `ASG2`/`ASS1` v2 alg 2 signatures (Ed25519 +
+  ML-DSA-65, deterministic rnd=0, contexts ENVELOPE/DETACHED), legacy 102-byte v1 alg 1 readable;
+  CLI/bench/tests/docs updated. See docs/NIGHT_CHECKPOINT.md M12 section for verification details.
