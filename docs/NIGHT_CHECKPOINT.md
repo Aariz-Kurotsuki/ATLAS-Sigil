@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 08:32
+Updated: 2026-12-27 08:39
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -637,9 +637,20 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   rebuilt warning-free (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`); no `src/` changes so
   static analyzers not rerun. Committed locally, nothing pushed.
 
+## M16.12 follow-up (pre-return fuzz soak + clean-tree check, 2026-12-27 08:39 +06)
+- Fuzz soak: `make tests/test_sigil2_fuzz` then `./tests/test_sigil2_fuzz 500` -> **3652 passed,
+  0 failed** (500 recipient iterations + fixed seed 8 + fixed multi 12), 45.7 s real, exit 0.
+- Docs check: no stale `310` test-count references in README/CRYPTO/SPEC/HARDENING (current
+  library count 320 in README and CRYPTO tables; HARDENING §6 covers M16.9-M16.11).
+- Pre-return state (2026-12-27 08:39 +06): working tree clean after this docs commit; `atlas-sigil 0.9.0`
+  and `atlas-sigil-gui 0.9.0`; last full `make test` at 08:30 +06 ALL PASS (sigil2 320, fuzz
+  432); last `make sanitize` at 08:31-08:32 +06 ALL PASS, 0 diagnostics; no `src/` changes since
+  static analyzers were clean at 07:45 +06. Nothing pushed.
+- Verification (2026-12-27 08:39 +06): 500-iteration fuzz soak as above; docs-only edits, so no rebuild.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.11 are complete (v0.9.0, library tests 320) and committed
-locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next
-steps: (1) any genuinely valuable small gap/test or docs drift that appears; (2) final
-clean-tree/version check before the user returns; otherwise record status truthfully without
-NIGHT_DONE and wait for the next self-resume ping.
+M0–M16 plus all follow-ups through M16.12 are complete (v0.9.0, library tests 320, fuzz soak
+3652/0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never
+push. Before the user returns, only a final clean-tree/version check or a genuinely valuable
+small gap remains; otherwise record status truthfully without NIGHT_DONE and wait for the next
+self-resume ping.

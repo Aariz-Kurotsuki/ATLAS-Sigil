@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 08:11 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, a 300-iteration fuzz soak, the library-level 16-recipient boundary test, the library header-validation error suite, and seed-header Argon2 bounds/passphrase length exact-error checks)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 08:11 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, a 300-iteration fuzz soak, the library-level 16-recipient boundary test, the library header-validation error suite, seed-header Argon2 bounds/passphrase length exact-error checks, and a 500-iteration fuzz soak)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -230,6 +230,12 @@ Extended `test_header_errors()` with exact-error checks for seed-header Argon2id
 (below/above limits and the minimum accepted boundary) and passphrase length (15/257/missing),
 building valid headers with a `mk_seed_hdr()` helper. `sigil2` library checks are now 320;
 `make test` and `make sanitize` pass.
+
+### Post-M16 follow-up 12: pre-return fuzz soak
+
+`./tests/test_sigil2_fuzz 500` passed 3652 checks with 0 failures in ~45.7 s (500 recipient
+iterations plus the fixed seed and multi-recipient loops). Main docs had no stale test-count
+references; working tree clean at `atlas-sigil` / `atlas-sigil-gui` 0.9.0.
 
 ## Repository state at end of shift
 
