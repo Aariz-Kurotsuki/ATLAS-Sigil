@@ -975,6 +975,16 @@ static void mk_fixed_hdr(uint8_t out[SG2_FIXED_HDR_SIZE], uint8_t mode,
     out[6] = 0x00; out[7] = 0x00; out[8] = 0x10; out[9] = 0x00; /* 1 MiB */
 }
 
+static void mk_seed_hdr(uint8_t out[SG2_SEED_HDR_SIZE], uint64_t m,
+                        uint32_t t, uint32_t p) {
+    size_t i;
+    mk_fixed_hdr(out, SG2_MODE_SEED, 0);
+    memset(out + 14, 0, SG2_SALT_SIZE);
+    for (i = 0; i < 8; i++) out[30 + i] = (uint8_t)(m >> (8u * i));
+    for (i = 0; i < 4; i++) out[38 + i] = (uint8_t)(t >> (8u * i));
+    for (i = 0; i < 4; i++) out[42 + i] = (uint8_t)(p >> (8u * i));
+}
+
 static void test_header_errors(void) {
     static const uint8_t seed_pw[] = "0123456789abcdef";
     sg2_options opt;
@@ -1005,15 +1015,67 @@ static void test_header_errors(void) {
 
     /* Seed header one byte short of its full 46 bytes, valid Argon2 params. */
     {
-        uint8_t sh[SG2_SEED_HDR_SIZE - 1];
-        memset(sh, 0, sizeof sh);
-        memcpy(sh, h, SG2_FIXED_HDR_SIZE);
-        sh[14 + 2] = 0x01; /* m = 65536 KiB */
-        sh[22] = 3;        /* t = 3 */
-        sh[26] = 1;        /* p = 1 */
-        check(open_buf(sh, sizeof sh, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+        uint8_t sh[SG2_SEED_HDR_SIZE];
+        mk_seed_hdr(sh, SG2_ARGON_M_DEFAULT_KIB, SG2_ARGON_T_DEFAULT,
+                    SG2_ARGON_P_DEFAULT);
+        check(open_buf(sh, SG2_SEED_HDR_SIZE - 1, &opt, &pt, &ptlen,
+                       err, sizeof err) == -1 &&
               strcmp(err, "truncated v2 header") == 0,
               "seed header 45 bytes truncated error");
+    }
+
+    /* Seed header Argon2id parameter bounds and passphrase validation. */
+    {
+        static const uint8_t short_pw[] = "0123456789abcde"; /* 15 bytes */
+        static const struct {
+            uint64_t m;
+            uint32_t t, p;
+            const char *name;
+        } badp[] = {
+            { SG2_ARGON_M_MIN_KIB - 1, 3, 1, "seed header m below min rejected" },
+            { SG2_ARGON_M_MAX_KIB + 1, 3, 1, "seed header m above max rejected" },
+            { SG2_ARGON_M_DEFAULT_KIB, 0, 1, "seed header t 0 rejected" },
+            { SG2_ARGON_M_DEFAULT_KIB, SG2_ARGON_T_MAX + 1u, 1,
+              "seed header t above max rejected" },
+            { SG2_ARGON_M_DEFAULT_KIB, 3, 0, "seed header p 0 rejected" },
+            { SG2_ARGON_M_DEFAULT_KIB, 3, SG2_ARGON_P_MAX + 1u,
+              "seed header p above max rejected" },
+        };
+        uint8_t sh[SG2_SEED_HDR_SIZE], long_pw[257];
+        size_t k;
+        for (k = 0; k < sizeof badp / sizeof badp[0]; k++) {
+            mk_seed_hdr(sh, badp[k].m, badp[k].t, badp[k].p);
+            check(open_buf(sh, sizeof sh, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "invalid Argon2id parameters in header") == 0,
+                  badp[k].name);
+        }
+        /* Minimum accepted bounds must pass header validation and only fail
+           later at the missing chunk. */
+        mk_seed_hdr(sh, SG2_ARGON_M_MIN_KIB, 1, SG2_ARGON_P_MAX);
+        check(open_buf(sh, sizeof sh, &opt, &pt, &ptlen, err, sizeof err) == -1 &&
+              strcmp(err, "truncated envelope (missing chunk)") == 0,
+              "seed header min m/min t/max p bounds accepted");
+        /* Passphrase length bounds checked after header parameters. */
+        mk_seed_hdr(sh, SG2_ARGON_M_DEFAULT_KIB, 3, 1);
+        {
+            sg2_options pbad = opt;
+            pbad.passphrase = short_pw;
+            pbad.passphrase_len = sizeof short_pw - 1;
+            check(open_buf(sh, sizeof sh, &pbad, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "passphrase must be 16-256 bytes") == 0,
+                  "open rejects 15-byte passphrase with message");
+            memset(long_pw, 'x', sizeof long_pw);
+            pbad.passphrase = long_pw;
+            pbad.passphrase_len = sizeof long_pw;
+            check(open_buf(sh, sizeof sh, &pbad, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "passphrase must be 16-256 bytes") == 0,
+                  "open rejects 257-byte passphrase with message");
+            pbad.passphrase = NULL;
+            pbad.passphrase_len = 0;
+            check(open_buf(sh, sizeof sh, &pbad, &pt, &ptlen, err, sizeof err) == -1 &&
+                  strcmp(err, "passphrase must be 16-256 bytes") == 0,
+                  "open rejects missing passphrase with message");
+        }
     }
 
     /* Recipient header short and one byte short of its full 1134 bytes. */

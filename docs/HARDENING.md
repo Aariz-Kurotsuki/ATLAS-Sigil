@@ -194,5 +194,12 @@ keywrap and multi-recipient milestones. Still engineering evidence, not an audit
   Sanitizer value: the first `make sanitize` run caught a stack-buffer-overflow read in the new
   test itself (two truncation cases passed 24/16 as length with a 14-byte stack array); fixed
   with correctly sized buffers and the sanitizer rerun was clean.
+- **Seed header Argon2id bounds and passphrase length (post-M16.11):** `tests/test_sigil2.c`
+  `test_header_errors()` builds valid seed headers with `mk_seed_hdr()` and asserts exact
+  `"invalid Argon2id parameters in header"` for m below min / above max, t=0 / above max, p=0 /
+  above max; verifies the minimum accepted bounds (m=8192 KiB, t=1, p=16) pass header validation
+  and fail only at the missing chunk; and asserts exact `"passphrase must be 16-256 bytes"` for
+  15-byte, 257-byte and missing passphrases after header validation. Header layout per
+  `src/sigil2.c`: fixed(14) || salt(16) || m(8) || t(4) || p(4) = 46 bytes.
 - **Not covered:** no independent audit, no formal verification, no power/EM/fault side-channel
   work, no coverage-guided fuzzing, and the GUI was not rebuilt under sanitizers.

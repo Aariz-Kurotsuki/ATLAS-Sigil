@@ -1,6 +1,6 @@
 # NIGHT SHIFT CHECKPOINT — atlas-sigil
 
-Updated: 2026-12-27 08:25
+Updated: 2026-12-27 08:32
 Current phase: M0–M16 complete (v0.9.0 multi-recipient envelopes); everything committed locally, nothing pushed.
 The earlier NIGHT_DONE marker was removed from the worktree after the user said work should continue
 ("did i told you to ever stop?"); docs/NIGHT_REPORT.md is kept current through M16 and the
@@ -615,8 +615,30 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
   `atlas-sigil-gui 0.9.0`); no `src/` changes so static analyzers not rerun. Committed locally,
   nothing pushed.
 
+## M16.11 follow-up (library seed-header Argon2 bounds + passphrase length, 2026-12-27 08:32 +06)
+- Added `mk_seed_hdr()` in `tests/test_sigil2.c` (header layout per `src/sigil2.c`: fixed(14) ||
+  salt(16) || m LE64(8) || t LE32(4) || p LE32(4) = 46 bytes) and extended `test_header_errors()`,
+  10 new checks -> **320 passed, 0 failed**:
+  - exact `"invalid Argon2id parameters in header"` for m below min (8191) / above max
+    (262145), t=0 / above max (65), p=0 / above max (17);
+  - minimum accepted bounds (m=8192 KiB, t=1, p=16) pass header validation and fail only at
+    `"truncated envelope (missing chunk)"`;
+  - exact `"passphrase must be 16-256 bytes"` for 15-byte, 257-byte and missing passphrase
+    after header validation.
+  - Replaced the hand-built 45-byte seed header check with a `mk_seed_hdr`-built valid header
+    truncated by one byte (same expected `"truncated v2 header"`).
+- First local run of the new checks failed 4 assertions because my helper initially placed
+  salt/m/t/p at wrong offsets (layout reality check); fixed the helper and the 45-byte setup,
+  then 320/0 passed. No `src/` changes.
+- Updated README and CRYPTO test tables (310 -> 320) and HARDENING §6.
+- Verification (2026-12-27 08:32 +06): `./tests/test_sigil2` 320/0; `make test` ALL PASS (sigil2 320, fuzz
+  432, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP, curve 97, primitives, legacy
+  CLI/sigil, v2 CLI, GUI argument tests); `make sanitize` ALL PASS, 0 diagnostics; release
+  rebuilt warning-free (`atlas-sigil 0.9.0`, `atlas-sigil-gui 0.9.0`); no `src/` changes so
+  static analyzers not rerun. Committed locally, nothing pushed.
+
 ## Next exact step
-M0–M16 plus all follow-ups through M16.10 are complete (v0.9.0, library tests 310) and committed
+M0–M16 plus all follow-ups through M16.11 are complete (v0.9.0, library tests 320) and committed
 locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never push. Candidate next
 steps: (1) any genuinely valuable small gap/test or docs drift that appears; (2) final
 clean-tree/version check before the user returns; otherwise record status truthfully without
