@@ -1,6 +1,6 @@
 # NIGHT REPORT — atlas-sigil + Bloom-X
 
-Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 08:11 +0600 through M11–M16 and follow-ups including encrypted-key/multi tests, overwrite guards, `inspect`, signed multi stdin/stdout coverage, a 300-iteration fuzz soak, the library-level 16-recipient boundary test, the library header-validation error suite, seed-header Argon2 bounds/passphrase length exact-error checks, a 500-iteration fuzz soak, and keyfile ASKE bounds/exact-error tests)
+Date: 2026-12-27 (night shift; report written 05:10 +0600, updated 2026-12-27 09:18 +0600 through M11–M16 and all follow-ups incl. multi/inspect/header/keyfile boundary tests, a 500-iteration fuzz soak, and final clean-build verification)
 Workspaces: `/home/artix/Projects/atlas-sigil` and `/home/artix/Projects/Bloom-X`
 All work committed locally; **nothing pushed**. There is no `NIGHT_DONE` marker: the user asked for
 work to continue, so the shift carried on past M10. This report was originally the M1–M10 summary;
@@ -247,10 +247,17 @@ all existing keyfile failure paths. `sigil2` library checks are now 330; `make t
 ## Repository state at end of shift
 
 - `atlas-sigil`: M0–M16 are committed locally (M11 `e517334`, M12 `28860e1`, M12.1 `ba69675`,
-  M13 `14677d3`, M14 `c1d2005`, M15 `a40a027`, M16 `12cc82f`). Later local follow-up commits
-  extended fuzz/CLI tests, docs, and output-overwrite guards (see `docs/NIGHT_CHECKPOINT.md`).
-  Remote not pushed. `docs/NIGHT_CHECKPOINT.md` holds the per-milestone record and next-step list.
+  M13 `14677d3`, M14 `c1d2005`, M15 `a40a027`, M16 `12cc82f`). Post-M16 follow-ups through
+  M16.13 are committed locally with HEAD `3ecb65f` at time of writing (see
+  `docs/NIGHT_CHECKPOINT.md` for each follow-up, commit, and exact state).
+  Final library count is 330 checks; working tree clean; remote not pushed.
 - `Bloom-X`: M9 `fc43257`, M10 `fc8a842`; working tree clean; remote not pushed.
+- Final verification (2026-12-27 09:18 +06): clean-build `make clean && make test` from scratch passed all
+  test binaries (sigil2 330/0, fuzz 432/0, mldsa65 67 incl. 17 ACVP, mlkem768 17 incl. 7 ACVP,
+  curve 97, primitives, legacy/v2 CLI; GUI argument tests then passed after `make` rebuilt the
+  GUI); release rebuilt warning-free at `atlas-sigil 0.9.0` / `atlas-sigil-gui 0.9.0`;
+  `make sanitize` ALL PASS, 0 diagnostics at 08:51 +06; fuzz soak `./tests/test_sigil2_fuzz 500`
+  3652/0; `gcc -fanalyzer` and `clang --analyze` clean on the unchanged `src/main.c`.
 - The original 05:10 shift automation `aut_2b4316072001gIbxQsT6S0HOKc` was deleted after the first
   report; the continuation automation is `aut_2b4d39261001V3TTOAXx7sdYF3` (until 09:23 +06).
 

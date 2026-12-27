@@ -687,6 +687,6 @@ No stop marker while the user is away. Self-resume automation: aut_2b4d39261001V
 ## Next exact step
 M0–M16 plus all follow-ups through M16.13 are complete (v0.9.0, library tests 330, fuzz soak
 3652/0) and committed locally. Automation expires 09:23 +06; keep NIGHT_DONE absent and never
-push. Before the user returns, only a final clean-tree/version check or a genuinely valuable
-small gap remains; otherwise record status truthfully without NIGHT_DONE and wait for the next
-self-resume ping.
+push. The plan is complete and clean-build verified; no NIGHT_DONE marker is written. Keep records
+truthful, stay available for small high-value fixes only if something concrete appears, and
+otherwise keep status current without pushing.
